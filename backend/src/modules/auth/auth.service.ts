@@ -117,8 +117,18 @@ const createTokens = (user: { id: string; email: string }): AuthTokens => {
 
 const hashToken = (token: string) => crypto.createHash("sha256").update(token).digest("hex");
 
+// Refresh tokens are hashed with SHA-256, not bcrypt: bcrypt only reads the
+// first 72 bytes, and every JWT for the same user shares that prefix (header +
+// userId), so any old token would match the stored hash and rotation would fail.
+const isRefreshTokenHashMatch = (token: string, storedHash: string) => {
+    const tokenHash = Buffer.from(hashToken(token), "hex");
+    const stored = Buffer.from(storedHash, "hex");
+
+    return tokenHash.length === stored.length && crypto.timingSafeEqual(tokenHash, stored);
+};
+
 const saveRefreshToken = async (userId: string, refreshToken: string) => {
-    const refreshTokenHash = await bcrypt.hash(refreshToken, getSaltRounds());
+    const refreshTokenHash = hashToken(refreshToken);
 
     await prisma.user.update({
         where: { id: userId },
@@ -327,8 +337,7 @@ const refreshToken = async (refreshTokenValue: string): Promise<AuthResponse> =>
             throw new AppError(401, "Invalid refresh token");
         }
 
-        const isTokenValid = await bcrypt.compare(refreshTokenValue, user.refreshTokenHash);
-        if (!isTokenValid) {
+        if (!isRefreshTokenHashMatch(refreshTokenValue, user.refreshTokenHash)) {
             throw new AppError(401, "Invalid refresh token");
         }
 

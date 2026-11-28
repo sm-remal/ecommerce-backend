@@ -37,7 +37,22 @@ export const validateRequest = (schema: ValidationSchema): RequestHandler => asy
         const parts = Object.entries(schema) as [RequestPart, Validator][];
 
         for (const [part, validator] of parts) {
-            req[part] = await parseValue(validator, req[part]);
+            const parsed = await parseValue(validator, req[part]);
+
+            if (part === "query") {
+                // Express 5 exposes req.query as a getter-only accessor on the
+                // prototype, so plain assignment throws in strict mode. Define an
+                // own property on this request to shadow it instead.
+                Object.defineProperty(req, "query", {
+                    value: parsed,
+                    writable: true,
+                    enumerable: true,
+                    configurable: true,
+                });
+                continue;
+            }
+
+            req[part] = parsed;
         }
 
         next();

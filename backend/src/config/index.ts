@@ -6,6 +6,13 @@ dotenv.config({ path: path.join(process.cwd(), ".env") });
 
 const optionalString = z.preprocess((value) => value === "" ? undefined : value, z.string().optional());
 
+// z.coerce.boolean() uses Boolean(value), so the string "false" becomes true.
+// stringbool() parses "true"/"false"/"1"/"0"/"yes"/"no"/"on"/"off" correctly.
+const envBoolean = (defaultValue: boolean) => z.preprocess(
+    (value) => value === "" ? undefined : value,
+    z.stringbool().default(defaultValue),
+);
+
 const envSchema = z.object({
     NODE_ENV: z.enum(["development", "test", "production"]).default("development"),
     PORT: z.coerce.number().int().positive().default(5000),
@@ -25,7 +32,7 @@ const envSchema = z.object({
     SMTP_PORT: z.coerce.number().int().positive().default(587),
     SMTP_USER: optionalString,
     SMTP_PASSWORD: optionalString,
-    SMTP_SECURE: z.coerce.boolean().default(false),
+    SMTP_SECURE: envBoolean(false),
     EMAIL_FROM: optionalString,
     ADMIN_EMAIL: optionalString,
     CLOUDINARY_CLOUD_NAME: optionalString,
@@ -33,7 +40,7 @@ const envSchema = z.object({
     CLOUDINARY_API_SECRET: optionalString,
     CLOUDINARY_FOLDER: z.string().default("perfect-gifts"),
     REDIS_URL: optionalString,
-    TRUST_PROXY: z.coerce.boolean().default(false),
+    TRUST_PROXY: envBoolean(false),
 }).superRefine((env, ctx) => {
     if (env.NODE_ENV === "production" && !env.REDIS_URL) {
         ctx.addIssue({
