@@ -6,6 +6,9 @@ import { parseAnalyticsQuery } from "./analytics.validation";
 
 const router = Router();
 
+// Public storefront visitor ping (see visitor.service.ts).
+router.post("/track", AnalyticsController.trackVisit);
+
 router.get("/overview", authMiddleware, requireAdmin, validateRequest({ query: parseAnalyticsQuery }), AnalyticsController.getOverviewAnalytics);
 router.get("/sales", authMiddleware, requireAdmin, validateRequest({ query: parseAnalyticsQuery }), AnalyticsController.getSalesAnalytics);
 router.get("/products", authMiddleware, requireAdmin, validateRequest({ query: parseAnalyticsQuery }), AnalyticsController.getProductAnalytics);

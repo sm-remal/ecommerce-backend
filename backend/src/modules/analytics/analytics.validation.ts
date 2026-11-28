@@ -1,5 +1,6 @@
 import { z } from "zod";
 import { AppError } from "../../utility/AppError";
+import { buildBusinessDateRange } from "../../utility/businessTime";
 import type { AnalyticsQuery } from "./analytics.interface";
 
 const analyticsQuerySchema = z.object({
@@ -36,16 +37,9 @@ export const parseAnalyticsQuery = (query: unknown): AnalyticsQuery => {
     }
 };
 
-export const buildDateRangeWhere = (query: AnalyticsQuery) => {
-    const createdAt: Record<string, Date> = {};
-
-    if (query.startDate) {
-        createdAt.gte = query.startDate;
-    }
-
-    if (query.endDate) {
-        createdAt.lte = query.endDate;
-    }
+// Whole Dhaka days, end date inclusive (see utility/businessTime).
+export const buildDateRangeWhere = (query: AnalyticsQuery): { createdAt?: { gte?: Date; lt?: Date } } => {
+    const createdAt = buildBusinessDateRange(query.startDate, query.endDate);
 
     return Object.keys(createdAt).length ? { createdAt } : {};
 };

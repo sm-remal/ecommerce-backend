@@ -119,8 +119,15 @@ const updateProductImage = async (id: string, payload: UpdateProductImagePayload
             await ensureProductExists(productId);
         }
 
+        // The image stays/becomes a thumbnail if asked, or if it already was
+        // one and is moving to another product; either way the target product
+        // must end up with only this thumbnail.
+        const willBeThumbnail = typeof payload.isThumbnail !== "undefined"
+            ? payload.isThumbnail
+            : existingImage.isThumbnail;
+
         const image = await prisma.$transaction(async (tx) => {
-            if (payload.isThumbnail) {
+            if (willBeThumbnail) {
                 await unsetOtherProductThumbnails(tx, productId, id);
             }
 

@@ -22,6 +22,8 @@ export type DashboardOverview = {
         pendingOrders: DashboardMetricCard;
         totalRevenue: DashboardMetricCard;
         pendingReviews: DashboardMetricCard;
+        todayVisitors: DashboardMetricCard;
+        monthlyVisitors: DashboardMetricCard;
     };
     salesSnapshot: {
         todayOrders: number;

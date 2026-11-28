@@ -5,7 +5,29 @@ import { AppError } from "../../utility/AppError";
 import sendResponse from "../../utility/sendResponse";
 import { writeAuditLog } from "../../utility/auditLog";
 import { responseMessages } from "../../utility/responseMessages";
-import type { CategoryListFilters } from "./category.interface";
+import type { CategoryItem, CategoryListFilters } from "./category.interface";
+import { isAdminRequest, type AuthenticatedRequest } from "../../middleware/auth";
+
+// Guests only see ACTIVE categories (DRAFT/HIDDEN stay admin-only), and hidden
+// subcategories are pruned from the tree too.
+const toPublicCategory = (category: CategoryItem): CategoryItem => ({
+    ...category,
+    children: (category.children ?? [])
+        .filter((child) => child.status === "ACTIVE")
+        .map(toPublicCategory),
+});
+
+const ensureCategoryVisible = (req: AuthenticatedRequest, category: CategoryItem) => {
+    if (isAdminRequest(req)) {
+        return category;
+    }
+
+    if (category.status !== "ACTIVE") {
+        throw new AppError(404, responseMessages.common.notFound);
+    }
+
+    return toPublicCategory(category);
+};
 
 const getQueryValue = (value: unknown) => {
     if (Array.isArray(value)) {
@@ -41,12 +63,13 @@ const createCategory = asyncHandler(async (req: Request, res: Response) => {
     });
 });
 
-const getCategories = asyncHandler(async (req: Request, res: Response) => {
+const getCategories = asyncHandler(async (req: AuthenticatedRequest, res: Response) => {
     const { search, status, parentId, flat } = req.query;
     const filters: CategoryListFilters = {};
+    const isAdmin = isAdminRequest(req);
 
     const searchValue = getQueryValue(search);
-    const statusValue = parseStatus(status);
+    const statusValue = isAdmin ? parseStatus(status) : "ACTIVE";
     const parentIdValue = getQueryValue(parentId);
     const page = Number(getQueryValue(req.query.page));
     const limit = Number(getQueryValue(req.query.limit));
@@ -80,11 +103,17 @@ const getCategories = asyncHandler(async (req: Request, res: Response) => {
     sendResponse(res, 200, {
         success: true,
         message: responseMessages.category.listed,
-        data: categories,
+        data: isAdmin
+            ? categories
+            : {
+                ...categories,
+                items: categories.items.map(toPublicCategory),
+                tree: categories.tree.map(toPublicCategory),
+            },
     });
 });
 
-const getCategoryById = asyncHandler(async (req: Request, res: Response) => {
+const getCategoryById = asyncHandler(async (req: AuthenticatedRequest, res: Response) => {
     const id = getQueryValue(req.params.id);
     if (!id) {
         throw new AppError(400, responseMessages.common.invalidInput);
@@ -95,11 +124,11 @@ const getCategoryById = asyncHandler(async (req: Request, res: Response) => {
     sendResponse(res, 200, {
         success: true,
         message: responseMessages.category.found,
-        data: category,
+        data: ensureCategoryVisible(req, category),
     });
 });
 
-const getCategoryBySlug = asyncHandler(async (req: Request, res: Response) => {
+const getCategoryBySlug = asyncHandler(async (req: AuthenticatedRequest, res: Response) => {
     const slug = getQueryValue(req.params.slug);
     if (!slug) {
         throw new AppError(400, responseMessages.common.invalidInput);
@@ -110,7 +139,7 @@ const getCategoryBySlug = asyncHandler(async (req: Request, res: Response) => {
     sendResponse(res, 200, {
         success: true,
         message: responseMessages.category.found,
-        data: category,
+        data: ensureCategoryVisible(req, category),
     });
 });
 

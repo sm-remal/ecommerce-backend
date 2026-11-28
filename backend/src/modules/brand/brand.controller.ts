@@ -6,6 +6,7 @@ import sendResponse from "../../utility/sendResponse";
 import type { BrandListFilters } from "./brand.interface";
 import { BrandService } from "./brand.service";
 import { getQueryValue, parseBrandStatus } from "./brand.validation";
+import { isAdminRequest, type AuthenticatedRequest } from "../../middleware/auth";
 
 const createBrand = asyncHandler(async (req: Request, res: Response) => {
     const brand = await BrandService.createBrand(req.body);
@@ -17,10 +18,19 @@ const createBrand = asyncHandler(async (req: Request, res: Response) => {
     });
 });
 
-const getBrands = asyncHandler(async (req: Request, res: Response) => {
+// Guests only see ACTIVE brands; DRAFT/HIDDEN stay admin-only.
+const ensureBrandVisible = <T extends { status: string }>(req: AuthenticatedRequest, brand: T) => {
+    if (!isAdminRequest(req) && brand.status !== "ACTIVE") {
+        throw new AppError(404, responseMessages.common.notFound);
+    }
+
+    return brand;
+};
+
+const getBrands = asyncHandler(async (req: AuthenticatedRequest, res: Response) => {
     const filters: BrandListFilters = {};
     const search = getQueryValue(req.query.search);
-    const status = parseBrandStatus(req.query.status);
+    const status = isAdminRequest(req) ? parseBrandStatus(req.query.status) : "ACTIVE";
     const page = Number(getQueryValue(req.query.page));
     const limit = Number(getQueryValue(req.query.limit));
 
@@ -44,7 +54,7 @@ const getBrands = asyncHandler(async (req: Request, res: Response) => {
     });
 });
 
-const getBrandById = asyncHandler(async (req: Request, res: Response) => {
+const getBrandById = asyncHandler(async (req: AuthenticatedRequest, res: Response) => {
     const id = getQueryValue(req.params.id);
     if (!id) {
         throw new AppError(400, responseMessages.common.invalidInput);
@@ -55,11 +65,11 @@ const getBrandById = asyncHandler(async (req: Request, res: Response) => {
     sendResponse(res, 200, {
         success: true,
         message: responseMessages.brand.found,
-        data: brand,
+        data: ensureBrandVisible(req, brand),
     });
 });
 
-const getBrandBySlug = asyncHandler(async (req: Request, res: Response) => {
+const getBrandBySlug = asyncHandler(async (req: AuthenticatedRequest, res: Response) => {
     const slug = getQueryValue(req.params.slug);
     if (!slug) {
         throw new AppError(400, responseMessages.common.invalidInput);
@@ -70,7 +80,7 @@ const getBrandBySlug = asyncHandler(async (req: Request, res: Response) => {
     sendResponse(res, 200, {
         success: true,
         message: responseMessages.brand.found,
-        data: brand,
+        data: ensureBrandVisible(req, brand),
     });
 });
 

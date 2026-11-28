@@ -5,6 +5,15 @@ import { responseMessages } from "../../utility/responseMessages";
 import sendResponse from "../../utility/sendResponse";
 import { AnalyticsService } from "./analytics.service";
 import { parseAnalyticsQuery } from "./analytics.validation";
+import { parseTrackVisitPayload, VisitorService } from "./visitor.service";
+
+// Public, fire-and-forget storefront ping. Always 204 so it never blocks a page.
+const trackVisit = asyncHandler(async (req: Request, res: Response) => {
+    const { visitorId } = parseTrackVisitPayload(req.body);
+    await VisitorService.trackVisit(visitorId);
+
+    res.status(204).end();
+});
 
 const getOverviewAnalytics = asyncHandler(async (req: Request, res: Response) => {
     const analytics = await AnalyticsService.getOverviewAnalytics(parseAnalyticsQuery(req.query));
@@ -62,4 +71,5 @@ export const AnalyticsController = {
     getProductAnalytics,
     getCustomerAnalytics,
     getTrafficAnalytics,
+    trackVisit,
 };

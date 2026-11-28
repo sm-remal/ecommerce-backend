@@ -1,5 +1,6 @@
 import { z } from "zod";
 import { AppError } from "../../utility/AppError";
+import { buildBusinessDateRange } from "../../utility/businessTime";
 import type { CountMetric, ReportQuery } from "./report.interface";
 
 const reportQuerySchema = z.object({
@@ -36,16 +37,9 @@ export const parseReportQuery = (query: unknown): ReportQuery => {
     }
 };
 
-export const buildDateRangeWhere = (query: ReportQuery) => {
-    const createdAt: Record<string, Date> = {};
-
-    if (query.startDate) {
-        createdAt.gte = query.startDate;
-    }
-
-    if (query.endDate) {
-        createdAt.lte = query.endDate;
-    }
+// Whole Dhaka days, end date inclusive (see utility/businessTime).
+export const buildDateRangeWhere = (query: ReportQuery): { createdAt?: { gte?: Date; lt?: Date } } => {
+    const createdAt = buildBusinessDateRange(query.startDate, query.endDate);
 
     return Object.keys(createdAt).length ? { createdAt } : {};
 };

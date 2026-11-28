@@ -215,7 +215,21 @@ export const syncProductInventorySnapshot = async (
     requestedStatus?: StockStatus,
 ) => {
     try {
-        const stockStatus = calculateStockStatus(quantity, lowStockThreshold, requestedStatus);
+        // COMING_SOON is an admin decision, not derived from quantity. Keep it
+        // unless the caller explicitly sets another status; otherwise a +1
+        // stock adjustment would flip it to AVAILABLE and make it orderable.
+        let effectiveStatus = requestedStatus;
+        if (typeof effectiveStatus === "undefined") {
+            const current = await tx.product.findUnique({
+                where: { id: productId },
+                select: { stockStatus: true },
+            });
+            if (current?.stockStatus === "COMING_SOON") {
+                effectiveStatus = "COMING_SOON";
+            }
+        }
+
+        const stockStatus = calculateStockStatus(quantity, lowStockThreshold, effectiveStatus);
 
         await tx.product.update({
             where: { id: productId },

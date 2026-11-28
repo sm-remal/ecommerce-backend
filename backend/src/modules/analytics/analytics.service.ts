@@ -9,19 +9,24 @@ import type {
     TrafficAnalytics,
 } from "./analytics.interface";
 import { buildDateRangeWhere, getAnalyticsLimit, getDateRange } from "./analytics.validation";
+import { getRevenueSeries, revenueOrderWhere } from "../../utility/salesMetrics";
+import { VisitorService } from "./visitor.service";
 
 const toMetric = (label: string, value: number): AnalyticsMetric => ({
     label,
     value,
 });
 
-const getRevenueTotals = async (where: Record<string, unknown> = {}) => {
+// orders = all inquiries in range; revenue and average only count real sales
+// (CONFIRMED/PROCESSING/COMPLETED), never PENDING or CANCELLED.
+const getRevenueTotals = async (where: { createdAt?: { gte?: Date; lt?: Date } } = {}) => {
     try {
-        const [orders, completedOrders, revenue, completedRevenue] = await Promise.all([
+        const [orders, completedOrders, revenueOrders, revenue, completedRevenue] = await Promise.all([
             prisma.orderRequest.count({ where }),
             prisma.orderRequest.count({ where: { ...where, status: "COMPLETED" } }),
+            prisma.orderRequest.count({ where: { ...where, ...revenueOrderWhere } }),
             prisma.orderRequest.aggregate({
-                where,
+                where: { ...where, ...revenueOrderWhere },
                 _sum: { estimatedTotal: true },
             }),
             prisma.orderRequest.aggregate({
@@ -37,7 +42,7 @@ const getRevenueTotals = async (where: Record<string, unknown> = {}) => {
             completedOrders,
             totalRevenue,
             completedRevenue: Number(completedRevenue._sum.estimatedTotal || 0),
-            averageOrderValue: orders ? totalRevenue / orders : 0,
+            averageOrderValue: revenueOrders ? Math.round((totalRevenue / revenueOrders) * 100) / 100 : 0,
         };
     } catch (error) {
         throw error;
@@ -143,25 +148,11 @@ const getSalesAnalytics = async (query: AnalyticsQuery = {}): Promise<SalesAnaly
                 where: dateWhere,
                 _count: { id: true },
             }),
-            prisma.orderRequest.findMany({
-                where: dateWhere,
-                select: {
-                    createdAt: true,
-                    estimatedTotal: true,
-                },
-                orderBy: { createdAt: "asc" },
-            }),
+            // Grouped per Dhaka day inside MySQL instead of loading every order.
+            getRevenueSeries("day", dateWhere.createdAt ?? {}),
         ]);
 
-        const dailyRevenue = Array.from(orders.reduce((map, order) => {
-            const date = order.createdAt.toISOString().slice(0, 10);
-            const current = map.get(date) || { date, orders: 0, revenue: 0 };
-            current.orders += 1;
-            current.revenue += Number(order.estimatedTotal || 0);
-            map.set(date, current);
-
-            return map;
-        }, new Map<string, { date: string; orders: number; revenue: number }>()).values());
+        const dailyRevenue = orders.map((row) => ({ date: row.bucket, orders: row.orders, revenue: row.revenue }));
 
         return {
             dateRange: getDateRange(query),
@@ -338,27 +329,34 @@ const getTrafficAnalytics = async (query: AnalyticsQuery = {}): Promise<TrafficA
                 take: limit,
             }),
             prisma.category.findMany({
-                select: {
-                    name: true,
-                    products: {
-                        select: {
-                            viewCount: true,
-                        },
-                    },
-                },
+                select: { id: true, name: true },
                 orderBy: { name: "asc" },
             }),
         ]);
 
+        // Sum views per category in the database rather than loading every
+        // product of every category into memory.
+        const viewsPerCategory = await prisma.product.groupBy({
+            by: ["categoryId"],
+            _sum: { viewCount: true },
+        });
+        const viewsByCategoryId = new Map(viewsPerCategory.map((row) => [row.categoryId, Number(row._sum.viewCount || 0)]));
         const totalProductViews = Number(productViews._sum.viewCount || 0);
+        const [visitorCounts, dailyVisitors] = await Promise.all([
+            VisitorService.getVisitorCounts(),
+            VisitorService.getDailyVisitors(buildDateRangeWhere(query).createdAt ?? {}),
+        ]);
 
         return {
+            todayVisitors: visitorCounts.todayVisitors,
+            monthlyVisitors: visitorCounts.monthlyVisitors,
+            dailyVisitors,
             totalProductViews,
             averageViewsPerProduct: products ? totalProductViews / products : 0,
             topViewedProducts,
             viewsByCategory: categories.map((category) => toMetric(
                 category.name,
-                category.products.reduce((total, product) => total + product.viewCount, 0),
+                viewsByCategoryId.get(category.id) || 0,
             )),
         };
     } catch (error) {

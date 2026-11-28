@@ -283,11 +283,10 @@ export const normalizeProductImages = (images?: ProductImagePayload[]) => {
         }))
         .filter((image) => Boolean(image.url));
 
-    if (normalized.length > 0 && !normalized.some((image) => image.isThumbnail)) {
-        normalized[0] = { ...normalized[0]!, isThumbnail: true };
-    }
+    // Exactly one thumbnail: the first one marked, or the first image if none.
+    const thumbnailIndex = Math.max(normalized.findIndex((image) => image.isThumbnail), 0);
 
-    return normalized;
+    return normalized.map((image, index) => ({ ...image, isThumbnail: index === thumbnailIndex }));
 };
 
 export const normalizeTagNames = (tags?: string[]) => {
@@ -295,13 +294,19 @@ export const normalizeTagNames = (tags?: string[]) => {
         return [];
     }
 
-    return Array.from(
-        new Set(
-            tags
-                .map((tag) => tag.trim())
-                .filter(Boolean),
-        ),
-    );
+    // Dedupe by slug, not exact text: "Gift" and "gift" map to the same tag
+    // slug, and creating both product-tag links used to fail the whole save.
+    // Tags that slugify to "" (e.g. only symbols) are dropped.
+    const bySlug = new Map<string, string>();
+    for (const tag of tags) {
+        const name = typeof tag === "string" ? tag.trim() : "";
+        const slug = slugify(name);
+        if (name && slug && !bySlug.has(slug)) {
+            bySlug.set(slug, name);
+        }
+    }
+
+    return Array.from(bySlug.values());
 };
 
 export const mapProduct = (product: any): ProductItem => {
@@ -468,9 +473,11 @@ export const syncProductTags = async (tx: any, productId: string, tags?: string[
         const tagNames = normalizeTagNames(tags);
 
         for (const tagName of tagNames) {
+            // Existing tags keep their name; editing one product must not
+            // rename a tag shared by every other product.
             const tag = await tx.tag.upsert({
                 where: { slug: slugify(tagName) },
-                update: { name: tagName },
+                update: {},
                 create: {
                     name: tagName,
                     slug: slugify(tagName),

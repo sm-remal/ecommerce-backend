@@ -6,6 +6,7 @@ import {
     productInclude,
     toPublicProduct,
 } from "../product/product.validation";
+import { attachFinalPrices } from "../product/product.pricing";
 import slugify from "../../utility/slugify";
 import type {
     SearchFilterOptions,
@@ -85,20 +86,23 @@ const buildSearchFilterWhereClause = async (filters: SearchFilterQuery): Promise
         }
 
         if (filters.hasDiscount) {
+            // Only discounts that apply *now*: sale price (validated < price on
+            // write), the product's own discount inside its date window, or a
+            // running campaign targeting the product or its category.
+            const now = new Date();
+            const activeCampaign = { status: true, startDate: { lte: now }, endDate: { gte: now } };
             where.OR = [
                 { salePrice: { not: null } },
-                { discountValue: { not: null } },
                 {
-                    discountProducts: {
-                        some: {
-                            discount: {
-                                status: true,
-                                startDate: { lte: new Date() },
-                                endDate: { gte: new Date() },
-                            },
-                        },
-                    },
+                    AND: [
+                        { discountType: { not: null } },
+                        { discountValue: { gt: 0 } },
+                        { OR: [{ discountStartAt: null }, { discountStartAt: { lte: now } }] },
+                        { OR: [{ discountEndAt: null }, { discountEndAt: { gte: now } }] },
+                    ],
                 },
+                { discountProducts: { some: { discount: activeCampaign } } },
+                { category: { discountCategories: { some: { discount: activeCampaign } } } },
             ];
         }
 
@@ -147,10 +151,63 @@ const getProductOrderBy = (sortBy: SearchFilterQuery["sortBy"]): Prisma.ProductO
     return buildProductOrderBy(sortBy);
 };
 
+// "Biggest discount first" depends on the *effective* discount (sale price,
+// dated product discount, category/product campaigns), which SQL can't sort
+// on directly. Rank the lightweight pricing rows of all matches in memory
+// (a gift-shop catalog is small), then load full details for one page only.
+const searchProductsByDiscount = async (
+    where: Prisma.ProductWhereInput,
+    page: number,
+    limit: number,
+    skip: number,
+): Promise<SearchFilterResult> => {
+    const pricingRows = await prisma.product.findMany({
+        where,
+        select: {
+            id: true,
+            categoryId: true,
+            price: true,
+            salePrice: true,
+            discountType: true,
+            discountValue: true,
+            discountStartAt: true,
+            discountEndAt: true,
+            createdAt: true,
+        },
+    });
+
+    const ranked = (await attachFinalPrices(pricingRows))
+        .sort((a, b) => b.discountPercent - a.discountPercent || b.createdAt.getTime() - a.createdAt.getTime());
+    const pageIds = ranked.slice(skip, skip + limit).map((row) => row.id);
+
+    const products = pageIds.length
+        ? await prisma.product.findMany({ where: { id: { in: pageIds } }, include: productInclude })
+        : [];
+    const byId = new Map(products.map((product) => [product.id, product]));
+    const ordered = pageIds.flatMap((id) => {
+        const product = byId.get(id);
+        return product ? [toPublicProduct(mapProduct(product))] : [];
+    });
+
+    return {
+        items: await attachFinalPrices(ordered),
+        meta: {
+            total: ranked.length,
+            page,
+            limit,
+            totalPage: Math.ceil(ranked.length / limit),
+        },
+    };
+};
+
 const searchProducts = async (filters: SearchFilterQuery = {}): Promise<SearchFilterResult> => {
     try {
         const where = await buildSearchFilterWhereClause(filters);
         const { page, limit, skip } = buildSearchPagination(filters);
+
+        if (filters.sortBy === "discount") {
+            return searchProductsByDiscount(where, page, limit, skip);
+        }
 
         const [products, total] = await Promise.all([
             prisma.product.findMany({
@@ -164,7 +221,7 @@ const searchProducts = async (filters: SearchFilterQuery = {}): Promise<SearchFi
         ]);
 
         return {
-            items: products.map((product) => toPublicProduct(mapProduct(product))),
+            items: await attachFinalPrices(products.map((product) => toPublicProduct(mapProduct(product)))),
             meta: {
                 total,
                 page,

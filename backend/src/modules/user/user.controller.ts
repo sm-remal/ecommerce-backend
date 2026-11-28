@@ -4,6 +4,7 @@ import { AppError } from "../../utility/AppError";
 import { responseMessages } from "../../utility/responseMessages";
 import sendResponse from "../../utility/sendResponse";
 import { UserService } from "./user.service";
+import { writeAuditLog } from "../../utility/auditLog";
 import {
     parseCreateUserPayload,
     parseUpdateProfilePayload,
@@ -28,8 +29,14 @@ const requireUserId = (req: AuthenticatedRequest) => {
     return req.user.id;
 };
 
-const createUser = asyncHandler(async (req: Request, res: Response) => {
+const createUser = asyncHandler(async (req: AuthenticatedRequest, res: Response) => {
     const user = await UserService.createUser(parseCreateUserPayload(req.body));
+    await writeAuditLog({
+        req,
+        action: "CREATE",
+        module: "User",
+        description: `Created ${user.type} user ${user.email} (${user.id})`,
+    });
 
     sendResponse(res, 201, {
         success: true,
@@ -63,13 +70,21 @@ const getUserById = asyncHandler(async (req: Request, res: Response) => {
     });
 });
 
-const updateUser = asyncHandler(async (req: Request, res: Response) => {
+const updateUser = asyncHandler(async (req: AuthenticatedRequest, res: Response) => {
     const id = getParamValue(req.params.id);
     if (!id) {
         throw new AppError(400, responseMessages.common.invalidInput);
     }
 
-    const user = await UserService.updateUser(id, parseUpdateUserPayload(req.body));
+    const payload = parseUpdateUserPayload(req.body);
+    const user = await UserService.updateUser(id, payload, req.user?.id);
+    const changedFields = Object.keys(payload).map((key) => key === "password" ? "password (reset)" : key);
+    await writeAuditLog({
+        req,
+        action: "UPDATE",
+        module: "User",
+        description: `Updated user ${user.email} (${user.id}): ${changedFields.join(", ") || "no fields"}`,
+    });
 
     sendResponse(res, 200, {
         success: true,
@@ -98,13 +113,19 @@ const updateProfile = asyncHandler(async (req: AuthenticatedRequest, res: Respon
     });
 });
 
-const deleteUser = asyncHandler(async (req: Request, res: Response) => {
+const deleteUser = asyncHandler(async (req: AuthenticatedRequest, res: Response) => {
     const id = getParamValue(req.params.id);
     if (!id) {
         throw new AppError(400, responseMessages.common.invalidInput);
     }
 
-    const user = await UserService.deleteUser(id);
+    const user = await UserService.deleteUser(id, req.user?.id);
+    await writeAuditLog({
+        req,
+        action: "DELETE",
+        module: "User",
+        description: `Deleted user ${user.email} (${user.id})`,
+    });
 
     sendResponse(res, 200, {
         success: true,

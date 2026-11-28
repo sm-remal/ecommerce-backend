@@ -43,7 +43,8 @@ const envSchema = z.object({
     CLOUDINARY_CLOUD_NAME: optionalString,
     CLOUDINARY_API_KEY: optionalString,
     CLOUDINARY_API_SECRET: optionalString,
-    CLOUDINARY_FOLDER: z.string().default("perfect-gifts"),
+    // "" (as in .env.example) must fall back to the default, not upload to root.
+    CLOUDINARY_FOLDER: z.preprocess((value) => value === "" ? undefined : value, z.string().default("perfect-gifts")),
     REDIS_URL: optionalString,
     // Number of reverse proxies in front of the app (e.g. 1 for Nginx), or
     // false. A number makes req.ip the client address as seen by the nearest

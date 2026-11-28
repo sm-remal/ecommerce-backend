@@ -12,7 +12,7 @@ type RateLimitRecord = {
 const rateLimitStore = new Map<string, RateLimitRecord>();
 const defaultWindowMs = 15 * 60 * 1000;
 const defaultMaxRequests = 300;
-const authMaxRequests = 50;
+const authMaxRequests = 10;
 const cleanupIntervalMs = 5 * 60 * 1000;
 let lastCleanupAt = Date.now();
 let redisClient: RedisClientType | undefined;
@@ -265,10 +265,24 @@ export const rateLimiter = (options: {
     };
 };
 
+// Brute-force guard for credential endpoints only (login, register,
+// forgot/reset password). /me and /refresh-token are called on every page
+// load and must not eat into this budget.
 export const authRateLimiter = rateLimiter({
     maxRequests: authMaxRequests,
     keyPrefix: "auth",
 });
+
+// Public endpoints that create rows and/or send the admin an email. Each gets
+// its own small per-IP budget so one client can't flood orders, reviews or
+// the admin inbox. Generous enough for a real customer.
+export const publicWriteLimiters = {
+    order: rateLimiter({ maxRequests: 10, keyPrefix: "order-create" }),
+    review: rateLimiter({ maxRequests: 5, keyPrefix: "review-create" }),
+    contact: rateLimiter({ maxRequests: 5, keyPrefix: "contact-submit" }),
+    // Called on storefront page loads, so it gets a much larger budget.
+    track: rateLimiter({ maxRequests: 200, keyPrefix: "visit-track" }),
+};
 
 const unsafeMethods = new Set(["POST", "PUT", "PATCH", "DELETE"]);
 

@@ -2,25 +2,17 @@ import { prisma } from "../../lib/prisma";
 import { NotificationService } from "../notification/notification.service";
 import type { DashboardOverview, DashboardQuery } from "./dashboard.interface";
 import { getDashboardDays, getDashboardLimit } from "./dashboard.validation";
+import { addDays, businessMonthKey, startOfBusinessDay, startOfBusinessMonth } from "../../utility/businessTime";
+import { getRevenueSeries, revenueOrderWhere } from "../../utility/salesMetrics";
+import { VisitorService } from "../analytics/visitor.service";
 
-const getStartOfDay = (date: Date) => new Date(date.getFullYear(), date.getMonth(), date.getDate());
-
-const getStartOfMonth = (date: Date) => new Date(date.getFullYear(), date.getMonth(), 1);
-
-const formatMonth = (date: Date) => `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, "0")}`;
-
-const getRangeStartDate = (days: number) => {
-    const date = new Date();
-    date.setDate(date.getDate() - days);
-    return date;
-};
-
-const getOrderRevenue = async (where: Record<string, unknown>) => {
+// orders = inquiries received (excluding cancelled); revenue = confirmed sales only.
+const getOrderRevenue = async (where: { createdAt: { gte: Date } }) => {
     try {
         const [orders, revenue] = await Promise.all([
-            prisma.orderRequest.count({ where }),
+            prisma.orderRequest.count({ where: { ...where, status: { not: "CANCELLED" } } }),
             prisma.orderRequest.aggregate({
-                where,
+                where: { ...where, ...revenueOrderWhere },
                 _sum: { estimatedTotal: true },
             }),
         ]);
@@ -39,9 +31,9 @@ const getDashboardOverview = async (query: DashboardQuery = {}): Promise<Dashboa
         const limit = getDashboardLimit(query);
         const days = getDashboardDays(query);
         const now = new Date();
-        const startOfToday = getStartOfDay(now);
-        const startOfMonth = getStartOfMonth(now);
-        const rangeStartDate = getRangeStartDate(days);
+        const startOfToday = startOfBusinessDay(now);
+        const startOfMonth = startOfBusinessMonth(now);
+        const rangeStartDate = addDays(startOfToday, -days);
 
         const [
             totalProducts,
@@ -51,6 +43,7 @@ const getDashboardOverview = async (query: DashboardQuery = {}): Promise<Dashboa
             totalOrders,
             pendingOrders,
             totalRevenue,
+            revenueOrders,
             completedRevenue,
             pendingReviews,
             todaySales,
@@ -70,16 +63,20 @@ const getDashboardOverview = async (query: DashboardQuery = {}): Promise<Dashboa
             topProducts,
             categories,
             productsInRange,
-            ordersInRange,
+            revenueByMonth,
+            reservedStock,
+            visitors,
             notifications,
         ] = await Promise.all([
             prisma.product.count(),
             prisma.category.count(),
-            prisma.product.count({ where: { stockStatus: { in: ["AVAILABLE", "LOW_STOCK"] } } }),
-            prisma.product.count({ where: { stockStatus: "OUT_OF_STOCK" } }),
+            // Stock cards describe the storefront, so only published products.
+            prisma.product.count({ where: { status: "PUBLISHED", stockStatus: { in: ["AVAILABLE", "LOW_STOCK"] } } }),
+            prisma.product.count({ where: { status: "PUBLISHED", stockStatus: "OUT_OF_STOCK" } }),
             prisma.orderRequest.count(),
             prisma.orderRequest.count({ where: { status: "PENDING" } }),
-            prisma.orderRequest.aggregate({ _sum: { estimatedTotal: true } }),
+            prisma.orderRequest.aggregate({ where: revenueOrderWhere, _sum: { estimatedTotal: true } }),
+            prisma.orderRequest.count({ where: revenueOrderWhere }),
             prisma.orderRequest.aggregate({
                 where: { status: "COMPLETED" },
                 _sum: { estimatedTotal: true },
@@ -87,14 +84,11 @@ const getDashboardOverview = async (query: DashboardQuery = {}): Promise<Dashboa
             prisma.review.count({ where: { status: false } }),
             getOrderRevenue({ createdAt: { gte: startOfToday } }),
             getOrderRevenue({ createdAt: { gte: startOfMonth } }),
-            prisma.inventory.aggregate({
-                _sum: {
-                    quantity: true,
-                    reservedQuantity: true,
-                },
-            }),
-            prisma.product.count({ where: { stockStatus: "LOW_STOCK" } }),
-            prisma.product.count({ where: { stockStatus: "COMING_SOON" } }),
+            // Product.stock is what the stock cards use; read the total from the
+            // same source so the numbers add up.
+            prisma.product.aggregate({ where: { status: "PUBLISHED" }, _sum: { stock: true } }),
+            prisma.product.count({ where: { status: "PUBLISHED", stockStatus: "LOW_STOCK" } }),
+            prisma.product.count({ where: { status: "PUBLISHED", stockStatus: "COMING_SOON" } }),
             prisma.product.aggregate({ _sum: { viewCount: true } }),
             prisma.product.count({ where: { status: "PUBLISHED" } }),
             prisma.product.count({ where: { status: "DRAFT" } }),
@@ -163,32 +157,20 @@ const getDashboardOverview = async (query: DashboardQuery = {}): Promise<Dashboa
                 select: { createdAt: true },
                 orderBy: { createdAt: "asc" },
             }),
-            prisma.orderRequest.findMany({
-                where: { createdAt: { gte: rangeStartDate } },
-                select: {
-                    createdAt: true,
-                    estimatedTotal: true,
-                },
-                orderBy: { createdAt: "asc" },
-            }),
+            getRevenueSeries("month", { gte: rangeStartDate }),
+            prisma.inventory.aggregate({ _sum: { reservedQuantity: true } }),
+            VisitorService.getVisitorCounts(now),
             NotificationService.getNotificationSummary({ limit: 100 }),
         ]);
 
         const totalRevenueAmount = Number(totalRevenue._sum.estimatedTotal || 0);
         const completedRevenueAmount = Number(completedRevenue._sum.estimatedTotal || 0);
         const monthlyProducts = Array.from(productsInRange.reduce((map, product) => {
-            const month = formatMonth(product.createdAt);
+            const month = businessMonthKey(product.createdAt);
             map.set(month, (map.get(month) || 0) + 1);
             return map;
         }, new Map<string, number>()).entries()).map(([month, products]) => ({ month, products }));
-        const monthlyOrders = Array.from(ordersInRange.reduce((map, order) => {
-            const month = formatMonth(order.createdAt);
-            const current = map.get(month) || { month, orders: 0, revenue: 0 };
-            current.orders += 1;
-            current.revenue += Number(order.estimatedTotal || 0);
-            map.set(month, current);
-            return map;
-        }, new Map<string, { month: string; orders: number; revenue: number }>()).values());
+        const monthlyOrders = revenueByMonth.map((row) => ({ month: row.bucket, orders: row.orders, revenue: row.revenue }));
 
         return {
             generatedAt: now,
@@ -228,6 +210,14 @@ const getDashboardOverview = async (query: DashboardQuery = {}): Promise<Dashboa
                     label: "Pending Reviews",
                     value: pendingReviews,
                 },
+                todayVisitors: {
+                    label: "Today's Visitors",
+                    value: visitors.todayVisitors,
+                },
+                monthlyVisitors: {
+                    label: "Monthly Visitors",
+                    value: visitors.monthlyVisitors,
+                },
             },
             salesSnapshot: {
                 todayOrders: todaySales.orders,
@@ -235,11 +225,11 @@ const getDashboardOverview = async (query: DashboardQuery = {}): Promise<Dashboa
                 monthlyOrders: monthlySales.orders,
                 monthlyRevenue: monthlySales.revenue,
                 completedRevenue: completedRevenueAmount,
-                averageOrderValue: totalOrders ? totalRevenueAmount / totalOrders : 0,
+                averageOrderValue: revenueOrders ? Math.round((totalRevenueAmount / revenueOrders) * 100) / 100 : 0,
             },
             inventorySnapshot: {
-                totalStock: Number(inventoryStock._sum.quantity || 0),
-                reservedStock: Number(inventoryStock._sum.reservedQuantity || 0),
+                totalStock: Number(inventoryStock._sum.stock || 0),
+                reservedStock: Number(reservedStock._sum.reservedQuantity || 0),
                 lowStockProducts: lowStockProductsCount,
                 outOfStockProducts: outOfStock,
                 comingSoonProducts,

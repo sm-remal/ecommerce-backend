@@ -1,4 +1,5 @@
 import { prisma } from "../../lib/prisma";
+import { calculateUnitPrice, loadActiveCampaigns, roundMoney } from "../product/product.pricing";
 import { AppError } from "../../utility/AppError";
 import { buildPagination, buildPaginationMeta } from "../../utility/pagination";
 import { responseMessages } from "../../utility/responseMessages";
@@ -8,6 +9,7 @@ import type {
     OrderListFilters,
     UpdateOrderPayload,
     UpdateOrderStatusPayload,
+    OrderStatus,
 } from "./order.interface";
 import {
     buildOrderWhereClause,
@@ -44,38 +46,40 @@ const getUniqueOrderNumber = async () => {
 };
 
 type OrderContext = {
-    // Admins may add manual (non-catalog) lines with their own price and may
-    // order unpublished / out-of-stock products; public customers may not.
+    // Admins may add manual (non-catalog) lines with their own price, may
+    // override a catalog line's price (negotiated custom work) and may order
+    // unpublished / out-of-stock products; public customers may not.
     isAdmin: boolean;
+    // When editing an existing order: the unit price already agreed per
+    // product. Kept as-is so fixing a quantity doesn't silently re-price the
+    // order at today's price (an expired campaign would raise the total).
+    existingPrices?: Map<string, number>;
 };
 
-type DiscountRule = {
-    type: "PERCENTAGE" | "FIXED";
-    value: number;
+// Allowed manual workflow. COMPLETED is final; CANCELLED may only be reopened
+// back to PENDING (e.g. cancelled by mistake).
+const allowedStatusTransitions: Record<OrderStatus, OrderStatus[]> = {
+    PENDING: ["CONFIRMED", "CANCELLED"],
+    CONFIRMED: ["PROCESSING", "CANCELLED"],
+    PROCESSING: ["COMPLETED", "CANCELLED"],
+    COMPLETED: [],
+    CANCELLED: ["PENDING"],
 };
 
-const roundMoney = (value: number) => Math.round(value * 100) / 100;
-
-// Returns undefined when the rule would make the item free or negative (e.g. a
-// category-wide FIXED 500 campaign hitting a 300 product). Such a rule is a
-// misconfiguration for that product, so it is skipped instead of giving the
-// item away.
-const applyDiscount = (price: number, rule: DiscountRule) => {
-    const discounted = rule.type === "PERCENTAGE"
-        ? price - (price * rule.value) / 100
-        : price - rule.value;
-
-    if (!(discounted > 0)) {
-        console.warn(`Skipping ${rule.type} ${rule.value} discount: it would price an item at ${discounted}`);
-        return undefined;
+const assertStatusTransition = (from: OrderStatus, to: OrderStatus) => {
+    if (from === to) {
+        return;
     }
 
-    return discounted;
+    if (!allowedStatusTransitions[from].includes(to)) {
+        const allowed = allowedStatusTransitions[from];
+        throw new AppError(409, allowed.length
+            ? `Order cannot move from ${from} to ${to}. Allowed: ${allowed.join(", ")}`
+            : `Order is ${from} and can no longer change status`);
+    }
 };
 
-const isWithinWindow = (now: Date, start: Date | null, end: Date | null) => (
-    (!start || start <= now) && (!end || end >= now)
-);
+const lockedForEditing: OrderStatus[] = ["COMPLETED", "CANCELLED"];
 
 const orderProductSelect = {
     id: true,
@@ -98,69 +102,6 @@ const loadOrderProducts = (productIds: string[]) => prisma.product.findMany({
     where: { id: { in: productIds } },
     select: orderProductSelect,
 });
-
-// Active campaign discounts (Discount table) that target any of these
-// products directly or through their category.
-const loadActiveCampaigns = (productIds: string[], categoryIds: string[], now: Date) => prisma.discount.findMany({
-    where: {
-        status: true,
-        startDate: { lte: now },
-        endDate: { gte: now },
-        OR: [
-            { products: { some: { productId: { in: productIds } } } },
-            { categories: { some: { categoryId: { in: categoryIds } } } },
-        ],
-    },
-    select: {
-        type: true,
-        value: true,
-        products: { select: { productId: true } },
-        categories: { select: { categoryId: true } },
-    },
-});
-
-type ActiveCampaign = Awaited<ReturnType<typeof loadActiveCampaigns>>[number];
-
-// The customer gets the single best price among: list price, sale price, the
-// product's own scheduled discount, and any active campaign. Discounts do not
-// stack, so the total can never fall below what the admin configured.
-const calculateUnitPrice = (product: OrderProduct, campaigns: ActiveCampaign[], now: Date) => {
-    const listPrice = Number(product.price);
-    const candidates: (number | undefined)[] = [listPrice];
-
-    if (product.salePrice !== null) {
-        const salePrice = Number(product.salePrice);
-        if (salePrice > 0 && salePrice < listPrice) {
-            candidates.push(salePrice);
-        }
-    }
-
-    if (
-        product.discountType
-        && product.discountValue !== null
-        && Number(product.discountValue) > 0
-        && isWithinWindow(now, product.discountStartAt, product.discountEndAt)
-    ) {
-        candidates.push(applyDiscount(listPrice, {
-            type: product.discountType,
-            value: Number(product.discountValue),
-        }));
-    }
-
-    for (const campaign of campaigns) {
-        const targetsProduct = campaign.products.some(({ productId }) => productId === product.id)
-            || campaign.categories.some(({ categoryId }) => categoryId === product.categoryId);
-
-        if (targetsProduct) {
-            candidates.push(applyDiscount(listPrice, {
-                type: campaign.type,
-                value: Number(campaign.value),
-            }));
-        }
-    }
-
-    return roundMoney(Math.min(...candidates.filter((price): price is number => typeof price === "number")));
-};
 
 const assertOrderableByCustomer = (product: OrderProduct, quantity: number) => {
     if (product.status !== "PUBLISHED") {
@@ -213,8 +154,14 @@ const prepareOrderItems = async (items: OrderItemInput[], context: OrderContext)
                     assertOrderableByCustomer(product, requestedQuantity.get(product.id) || quantity);
                 }
 
-                // Client-sent unitPrice is ignored for catalog products.
-                const unitPrice = calculateUnitPrice(product, campaigns, now);
+                // Customers: client-sent unitPrice is always ignored.
+                // Admins: explicit price > previously agreed price > current price.
+                const adminPrice = context.isAdmin && typeof item.unitPrice === "number" ? item.unitPrice : undefined;
+                const unitPrice = roundMoney(
+                    adminPrice
+                    ?? context.existingPrices?.get(product.id)
+                    ?? calculateUnitPrice(product, campaigns, now),
+                );
 
                 preparedItems.push({
                     productId: product.id,
@@ -351,12 +298,28 @@ const getOrderByNumber = async (orderNumber: string) => {
 
 const updateOrder = async (id: string, payload: UpdateOrderPayload) => {
     try {
-        await getOrderById(id);
+        const existingOrder = await getOrderById(id);
+
+        if (typeof payload.status !== "undefined") {
+            assertStatusTransition(existingOrder.status, payload.status);
+        }
+
+        if (typeof payload.items !== "undefined" && lockedForEditing.includes(existingOrder.status)) {
+            throw new AppError(409, `Items of a ${existingOrder.status} order cannot be changed`);
+        }
+
+        if (typeof payload.items !== "undefined" && typeof payload.estimatedTotal !== "undefined") {
+            throw new AppError(400, "Send either items (total is recalculated) or estimatedTotal, not both");
+        }
+
+        const existingPrices = new Map(
+            existingOrder.items.flatMap((item) => item.productId ? [[item.productId, item.unitPrice] as const] : []),
+        );
 
         const preparedItems = typeof payload.items === "undefined"
             ? undefined
             // updateOrder is an admin-only route.
-            : await prepareOrderItems(payload.items, { isAdmin: true });
+            : await prepareOrderItems(payload.items, { isAdmin: true, existingPrices });
         const estimatedTotal = preparedItems
             ? calculateEstimatedTotal(preparedItems)
             : payload.estimatedTotal;
@@ -404,7 +367,8 @@ const updateOrder = async (id: string, payload: UpdateOrderPayload) => {
 
 const updateOrderStatus = async (id: string, payload: UpdateOrderStatusPayload) => {
     try {
-        await getOrderById(id);
+        const existingOrder = await getOrderById(id);
+        assertStatusTransition(existingOrder.status, payload.status);
 
         const order = await prisma.orderRequest.update({
             where: { id },
@@ -423,7 +387,13 @@ const updateOrderStatus = async (id: string, payload: UpdateOrderStatusPayload) 
 
 const deleteOrder = async (id: string) => {
     try {
-        await getOrderById(id);
+        const existingOrder = await getOrderById(id);
+
+        // Deleting a real order would erase it (and its items) from sales
+        // reports. Only cancelled inquiries (spam, duplicates) may be removed.
+        if (existingOrder.status !== "CANCELLED") {
+            throw new AppError(409, "Only cancelled orders can be deleted. Cancel the order first.");
+        }
 
         const deletedOrder = await prisma.orderRequest.delete({
             where: { id },

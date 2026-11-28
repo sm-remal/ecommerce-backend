@@ -47,7 +47,8 @@ const orderStatuses = ["PENDING", "CONFIRMED", "PROCESSING", "COMPLETED", "CANCE
 const orderItemSchema = z.object({
     productId: z.union([z.string().trim().min(1), z.null()]).optional(),
     productName: z.string().trim().min(1).optional(),
-    unitPrice: z.coerce.number().nonnegative().optional(),
+    // DECIMAL(10,2) tops out at 99,999,999.99; keep line totals well inside it.
+    unitPrice: z.coerce.number().nonnegative().max(1_000_000).optional(),
     quantity: z.coerce.number().int().positive().max(1000).optional(),
 }).superRefine((item, context) => {
     if (!item.productId && (!item.productName || typeof item.unitPrice === "undefined")) {
@@ -69,6 +70,7 @@ const createOrderSchema = z.object({
 });
 
 const updateOrderSchema = createOrderSchema.partial().extend({
+    email: z.union([z.string().trim().email(), z.null()]).optional(),
     status: z.enum(orderStatuses).optional(),
     adminNote: z.union([z.string().trim(), z.null()]).optional(),
     estimatedTotal: z.union([z.coerce.number().nonnegative(), z.null()]).optional(),

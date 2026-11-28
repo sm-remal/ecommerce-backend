@@ -107,6 +107,9 @@ export type CustomerAnalytics = {
 };
 
 export type TrafficAnalytics = {
+    todayVisitors: number;
+    monthlyVisitors: number;
+    dailyVisitors: Array<{ date: string; visitors: number; pageViews: number }>;
     totalProductViews: number;
     averageViewsPerProduct: number;
     topViewedProducts: Array<{

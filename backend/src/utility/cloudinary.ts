@@ -33,6 +33,20 @@ const getCloudinaryConfig = () => {
     };
 };
 
+// "My Photo (1).JPG" → "my-photo-1-3f9a2c". Safe characters only, no
+// extension, plus a random suffix: signed uploads overwrite an existing
+// asset with the same public_id, so two "image.jpg" uploads must not collide.
+const toPublicId = (fileName: string) => {
+    const base = fileName
+        .replace(/\.[^.]+$/, "")
+        .toLowerCase()
+        .replace(/[^a-z0-9_-]+/g, "-")
+        .replace(/^-+|-+$/g, "")
+        .slice(0, 80) || "file";
+
+    return `${base}-${crypto.randomBytes(3).toString("hex")}`;
+};
+
 const signParams = (params: Record<string, string | number | undefined>, apiSecret: string) => {
     const payload = Object.entries(params)
         .filter(([, value]) => typeof value !== "undefined" && value !== "")
@@ -47,7 +61,16 @@ const parseCloudinaryResponse = async <T>(response: Response): Promise<T> => {
     const data = await response.json().catch(() => undefined) as { error?: { message?: string } } | undefined;
 
     if (!response.ok) {
-        throw new AppError(response.status, data?.error?.message || "Cloudinary request failed");
+        // Never forward Cloudinary's status as-is: its 401 (bad API key)
+        // would look like "your session expired" to the admin frontend.
+        // 400 = problem with the uploaded file (show it); anything else is
+        // an upstream/config failure → 502.
+        console.error("Cloudinary request failed", response.status, data?.error?.message);
+        if (response.status === 400) {
+            throw new AppError(400, data?.error?.message || "The file was rejected by the image service");
+        }
+
+        throw new AppError(502, "Image service is unavailable, please try again later");
     }
 
     return data as T;
@@ -58,7 +81,15 @@ export const uploadToCloudinary = async (options: CloudinaryUploadOptions): Prom
     const timestamp = Math.floor(Date.now() / 1000);
     const folder = options.folder || cloudinary.folder;
     const resourceType = options.resourceType || "auto";
-    const signature = signParams({ folder, timestamp }, cloudinary.apiSecret);
+    // Every parameter sent besides file/api_key/resource_type must be part of
+    // the signature; public_id was sent unsigned, so uploads with a file name
+    // were always rejected with "Invalid Signature".
+    const publicId = options.fileName ? toPublicId(options.fileName) : undefined;
+    const signature = signParams({
+        folder,
+        timestamp,
+        ...(publicId ? { public_id: publicId } : {}),
+    }, cloudinary.apiSecret);
     const formData = new FormData();
 
     formData.append("file", options.file);
@@ -67,8 +98,8 @@ export const uploadToCloudinary = async (options: CloudinaryUploadOptions): Prom
     formData.append("signature", signature);
     formData.append("folder", folder);
 
-    if (options.fileName) {
-        formData.append("public_id", options.fileName);
+    if (publicId) {
+        formData.append("public_id", publicId);
     }
 
     const response = await fetch(`https://api.cloudinary.com/v1_1/${cloudinary.cloudName}/${resourceType}/upload`, {

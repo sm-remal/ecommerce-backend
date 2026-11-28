@@ -156,11 +156,36 @@ const ensureParentExists = async (parentId?: string | null, currentId?: string) 
 
         const parent = await prisma.category.findUnique({
             where: { id: parentId },
-            select: { id: true },
+            select: { id: true, parentId: true },
         });
 
         if (!parent) {
             throw new AppError(404, "Parent category not found");
+        }
+
+        // Walk up from the new parent: if we reach the category being edited,
+        // the move would create a cycle (A → B → A) and both categories would
+        // vanish from the tree because neither is a root any more.
+        if (currentId) {
+            const visited = new Set<string>([parent.id]);
+            let ancestorId = parent.parentId;
+
+            while (ancestorId) {
+                if (ancestorId === currentId) {
+                    throw new AppError(400, "A category cannot be moved under its own subcategory");
+                }
+
+                if (visited.has(ancestorId)) {
+                    break; // pre-existing bad data; don't loop forever
+                }
+
+                visited.add(ancestorId);
+                const ancestor: { parentId: string | null } | null = await prisma.category.findUnique({
+                    where: { id: ancestorId },
+                    select: { parentId: true },
+                });
+                ancestorId = ancestor?.parentId ?? null;
+            }
         }
     } catch (error) {
         throw error;
@@ -350,6 +375,21 @@ const deleteCategory = async (id: string) => {
 
         if (productCount > 0) {
             throw new AppError(409, "Category cannot be deleted because products are linked to it");
+        }
+
+        // Children would silently become root categories (onDelete: SetNull)
+        // and campaign targets would silently disappear (cascade).
+        const [childCount, discountCount] = await Promise.all([
+            prisma.category.count({ where: { parentId: id } }),
+            prisma.discountCategory.count({ where: { categoryId: id } }),
+        ]);
+
+        if (childCount > 0) {
+            throw new AppError(409, "Category cannot be deleted because it has subcategories. Move or delete them first.");
+        }
+
+        if (discountCount > 0) {
+            throw new AppError(409, "Category cannot be deleted because discounts target it. Remove it from those discounts first.");
         }
 
         const deletedCategory = await prisma.category.delete({

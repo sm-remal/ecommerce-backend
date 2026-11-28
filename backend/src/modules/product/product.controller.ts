@@ -16,6 +16,7 @@ import { writeAuditLog } from "../../utility/auditLog";
 import { isAdminRequest, type AuthenticatedRequest } from "../../middleware/auth";
 import type { ProductItem, ProductListFilters } from "./product.interface";
 import { ProductService } from "./product.service";
+import { attachFinalPrice, attachFinalPrices } from "./product.pricing";
 
 // Guests must not learn that a draft/archived product exists, so respond 404.
 const ensureVisibleToRequester = (req: AuthenticatedRequest, product: ProductItem) => {
@@ -89,9 +90,10 @@ const getProducts = asyncHandler(async (req: AuthenticatedRequest, res: Response
     sendResponse(res, 200, {
         success: true,
         message: responseMessages.product.listed,
-        data: isAdmin
-            ? products
-            : { ...products, items: products.items.map(toPublicProduct) },
+        data: {
+            ...products,
+            items: await attachFinalPrices(isAdmin ? products.items : products.items.map(toPublicProduct)),
+        },
     });
 });
 
@@ -106,7 +108,7 @@ const getProductById = asyncHandler(async (req: AuthenticatedRequest, res: Respo
     sendResponse(res, 200, {
         success: true,
         message: responseMessages.product.found,
-        data: ensureVisibleToRequester(req, product),
+        data: await attachFinalPrice(ensureVisibleToRequester(req, product)),
     });
 });
 
@@ -117,11 +119,20 @@ const getProductBySlug = asyncHandler(async (req: AuthenticatedRequest, res: Res
     }
 
     const product = await ProductService.getProductBySlug(slug);
+    const visibleProduct = ensureVisibleToRequester(req, product);
+
+    // The storefront detail page loads products by slug; count those views
+    // (not admin previews). Fire-and-forget so a counter never fails the page.
+    if (!isAdminRequest(req)) {
+        void ProductService.incrementViewCount(product.id).catch((error) => {
+            console.error("Product view count update failed", error);
+        });
+    }
 
     sendResponse(res, 200, {
         success: true,
         message: responseMessages.product.found,
-        data: ensureVisibleToRequester(req, product),
+        data: await attachFinalPrice(visibleProduct),
     });
 });
 

@@ -91,9 +91,41 @@ const getUserById = async (id: string) => {
     }
 };
 
-const updateUser = async (id: string, payload: UpdateUserPayload) => {
+// Guard against locking everyone out of the admin panel.
+const countOtherActiveAdmins = (excludeId: string) => prisma.user.count({
+    where: { type: "ADMIN", status: "ACTIVE", id: { not: excludeId } },
+});
+
+const assertAdminChangeAllowed = async (
+    targetId: string,
+    actorId: string | undefined,
+    change: { demote?: boolean; deactivate?: boolean; remove?: boolean },
+) => {
+    const target = await prisma.user.findUnique({
+        where: { id: targetId },
+        select: { type: true, status: true },
+    });
+
+    if (!target || target.type !== "ADMIN" || !(change.demote || change.deactivate || change.remove)) {
+        return;
+    }
+
+    if (actorId && actorId === targetId) {
+        throw new AppError(400, "You cannot remove, demote or deactivate your own admin account. Ask another admin.");
+    }
+
+    if (target.status === "ACTIVE" && await countOtherActiveAdmins(targetId) === 0) {
+        throw new AppError(409, "This is the last active admin. Promote another admin first.");
+    }
+};
+
+const updateUser = async (id: string, payload: UpdateUserPayload, actorId?: string) => {
     try {
         await getUserById(id);
+        await assertAdminChangeAllowed(id, actorId, {
+            demote: typeof payload.type !== "undefined" && payload.type !== "ADMIN",
+            deactivate: typeof payload.status !== "undefined" && payload.status !== "ACTIVE",
+        });
 
         if (payload.email) {
             await ensureEmailIsUnique(payload.email, id);
@@ -149,9 +181,10 @@ const updateProfile = async (userId: string, payload: UpdateProfilePayload) => {
     }
 };
 
-const deleteUser = async (id: string) => {
+const deleteUser = async (id: string, actorId?: string) => {
     try {
         await getUserById(id);
+        await assertAdminChangeAllowed(id, actorId, { remove: true });
 
         const deletedUser = await prisma.user.delete({
             where: { id },

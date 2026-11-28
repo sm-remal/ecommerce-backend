@@ -32,6 +32,7 @@ import {
     authRateLimiter,
     csrfProtection,
     getCorsOrigin,
+    publicWriteLimiters,
     rateLimiter,
     requestSanitizer,
     securityHeaders,
@@ -76,8 +77,20 @@ app.get("/health", async (req: Request, res: Response, next) => {
     }
 });
 
+// Per-endpoint limits (registered before the routers; they call next()).
+app.post([
+    "/api/v1/auth/login",
+    "/api/v1/auth/register",
+    "/api/v1/auth/forgot-password",
+    "/api/v1/auth/reset-password",
+], authRateLimiter);
+app.post("/api/v1/orders", publicWriteLimiters.order);
+app.post("/api/v1/reviews", publicWriteLimiters.review);
+app.post("/api/v1/contact/submit", publicWriteLimiters.contact);
+app.post("/api/v1/analytics/track", publicWriteLimiters.track);
+
 // API's
-app.use("/api/v1/auth", authRateLimiter, AuthRoutes);
+app.use("/api/v1/auth", AuthRoutes);
 app.use("/api/v1/activity-logs", ActivityLogRoutes);
 app.use("/api/v1/analytics", AnalyticsRoutes);
 app.use("/api/v1/banners", BannerRoutes);

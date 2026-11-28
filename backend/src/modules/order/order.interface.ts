@@ -61,7 +61,8 @@ export type CreateOrderPayload = {
     items: OrderItemInput[];
 };
 
-export type UpdateOrderPayload = Partial<Omit<CreateOrderPayload, "channel">> & {
+export type UpdateOrderPayload = Partial<Omit<CreateOrderPayload, "channel" | "email">> & {
+    email?: string | null;
     channel?: OrderSource;
     status?: OrderStatus;
     adminNote?: string | null;

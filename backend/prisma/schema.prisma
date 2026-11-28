@@ -650,6 +650,26 @@ model ActivityLog {
   @@map("activity_logs")
 }
 
+// ============================================================================
+// VISITOR TRACKING (dashboard "Today's / Monthly Visitors")
+// ============================================================================
+
+// One row per anonymous visitor per Dhaka day. The storefront generates a
+// random visitorId (kept in localStorage) and pings POST /analytics/track on
+// page load; repeat pings the same day only bump pageViews. No personal data.
+model SiteVisit {
+  id        String   @id @default(cuid())
+  visitorId String   @db.VarChar(64)
+  visitDate DateTime @db.Date
+  pageViews Int      @default(1)
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  @@unique([visitorId, visitDate])
+  @@index([visitDate])
+  @@map("site_visits")
+}
+
 model Notification {
   id             String               @id @default(cuid())
   recipientId    String?

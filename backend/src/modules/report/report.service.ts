@@ -10,13 +10,17 @@ import type {
     SalesReport,
 } from "./report.interface";
 import { buildDateRangeWhere, getDateRange, getReportLimit, toCountMetrics } from "./report.validation";
+import { getRevenueSeries, revenueOrderWhere } from "../../utility/salesMetrics";
 
 const getRevenueMetric = async (where: OrderRequestWhereInput = {}): Promise<RevenueMetric> => {
     try {
-        const [totalOrders, revenue, completedRevenue] = await Promise.all([
+        // totalOrders = all inquiries; revenue/average = real sales only
+        // (CONFIRMED/PROCESSING/COMPLETED), never PENDING or CANCELLED.
+        const [totalOrders, revenueOrders, revenue, completedRevenue] = await Promise.all([
             prisma.orderRequest.count({ where }),
+            prisma.orderRequest.count({ where: { ...where, ...revenueOrderWhere } }),
             prisma.orderRequest.aggregate({
-                where,
+                where: { ...where, ...revenueOrderWhere },
                 _sum: { estimatedTotal: true },
             }),
             prisma.orderRequest.aggregate({
@@ -34,7 +38,7 @@ const getRevenueMetric = async (where: OrderRequestWhereInput = {}): Promise<Rev
             totalOrders,
             totalRevenue,
             completedRevenue: Number(completedRevenue._sum?.estimatedTotal || 0),
-            averageOrderValue: totalOrders ? totalRevenue / totalOrders : 0,
+            averageOrderValue: revenueOrders ? Math.round((totalRevenue / revenueOrders) * 100) / 100 : 0,
         };
     } catch (error) {
         throw error;
@@ -126,18 +130,14 @@ const getSalesReport = async (query: ReportQuery = {}): Promise<SalesReport> => 
                 where: dateWhere,
                 _count: { id: true },
             }),
-            prisma.orderRequest.findMany({
-                where: dateWhere,
-                select: {
-                    createdAt: true,
-                    estimatedTotal: true,
-                },
-                orderBy: { createdAt: "asc" },
-            }),
+            // Grouped per Dhaka day inside MySQL instead of loading every order.
+            getRevenueSeries("day", dateWhere.createdAt ?? {}),
+            // Group by productId only: grouping by the name snapshot split a
+            // renamed product into two rows. Only real sales count.
             prisma.orderItem.groupBy({
-                by: ["productId", "productName"],
+                by: ["productId"],
                 where: {
-                    orderRequest: dateWhere,
+                    orderRequest: { ...dateWhere, ...revenueOrderWhere },
                 },
                 _sum: {
                     quantity: true,
@@ -152,15 +152,12 @@ const getSalesReport = async (query: ReportQuery = {}): Promise<SalesReport> => 
             }),
         ]);
 
-        const dailySales = Array.from(orders.reduce((map, order) => {
-            const date = order.createdAt.toISOString().slice(0, 10);
-            const current = map.get(date) || { date, orders: 0, revenue: 0 };
-            current.orders += 1;
-            current.revenue += Number(order.estimatedTotal || 0);
-            map.set(date, current);
+        const dailySales = orders.map((row) => ({ date: row.bucket, orders: row.orders, revenue: row.revenue }));
 
-            return map;
-        }, new Map<string, { date: string; orders: number; revenue: number }>()).values());
+        const topProductIds = topProducts.flatMap((row) => row.productId ? [row.productId] : []);
+        const productNames = new Map((topProductIds.length
+            ? await prisma.product.findMany({ where: { id: { in: topProductIds } }, select: { id: true, name: true } })
+            : []).map((product) => [product.id, product.name]));
 
         return {
             dateRange: getDateRange(query),
@@ -176,7 +173,10 @@ const getSalesReport = async (query: ReportQuery = {}): Promise<SalesReport> => 
             dailySales,
             topProducts: topProducts.map((product) => ({
                 productId: product.productId,
-                productName: product.productName,
+                // Lines without a product are manual items or products deleted since.
+                productName: product.productId
+                    ? productNames.get(product.productId) ?? "Deleted product"
+                    : "Manual / deleted items",
                 quantity: Number(product._sum.quantity || 0),
                 revenue: Number(product._sum.subtotal || 0),
             })),

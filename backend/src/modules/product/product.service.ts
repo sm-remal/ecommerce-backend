@@ -199,6 +199,8 @@ const updateProduct = async (id: string, payload: UpdateProductPayload, userId?:
                 sku: true,
                 stock: true,
                 lowStockThreshold: true,
+                stockStatus: true,
+                inventory: { select: { reservedQuantity: true } },
                 price: true,
                 salePrice: true,
                 discountType: true,
@@ -234,7 +236,16 @@ const updateProduct = async (id: string, payload: UpdateProductPayload, userId?:
         const lowStockThreshold = typeof payload.lowStockThreshold !== "undefined"
             ? Number(payload.lowStockThreshold)
             : existingProduct.lowStockThreshold;
-        const stockStatus = calculateStockStatus(stock, lowStockThreshold, payload.stockStatus);
+        // Same rules as the inventory module: keep an admin-set COMING_SOON
+        // unless stockStatus is sent, and never drop below reserved stock.
+        const requestedStockStatus = payload.stockStatus
+            ?? (existingProduct.stockStatus === "COMING_SOON" ? "COMING_SOON" : undefined);
+        const stockStatus = calculateStockStatus(stock, lowStockThreshold, requestedStockStatus);
+        const reservedQuantity = existingProduct.inventory?.reservedQuantity ?? 0;
+
+        if (typeof payload.stock !== "undefined" && stock < reservedQuantity) {
+            throw new AppError(400, `Stock cannot be lower than the reserved quantity (${reservedQuantity})`);
+        }
 
         const product = await prisma.$transaction(async (tx) => {
             await tx.product.update({
@@ -363,6 +374,15 @@ const deleteProduct = async (id: string) => {
     }
 };
 
+// Atomic increment. Note: Prisma's @updatedAt also bumps updatedAt here.
+const incrementViewCount = async (id: string) => {
+    await prisma.product.update({
+        where: { id },
+        data: { viewCount: { increment: 1 } },
+        select: { id: true },
+    });
+};
+
 export const ProductService = {
     createProduct,
     getProducts,
@@ -370,4 +390,5 @@ export const ProductService = {
     getProductBySlug,
     updateProduct,
     deleteProduct,
+    incrementViewCount,
 };

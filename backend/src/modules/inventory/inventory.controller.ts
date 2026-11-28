@@ -122,13 +122,13 @@ const getInventoryLogs = asyncHandler(async (req: Request, res: Response) => {
     });
 });
 
-const deleteInventory = asyncHandler(async (req: Request, res: Response) => {
+const deleteInventory = asyncHandler(async (req: AuthenticatedRequest, res: Response) => {
     const id = getQueryValue(req.params.id);
     if (!id) {
         throw new AppError(400, responseMessages.common.invalidInput);
     }
 
-    const inventory = await InventoryService.deleteInventory(id);
+    const inventory = await InventoryService.deleteInventory(id, req.user?.id);
 
     sendResponse(res, 200, {
         success: true,
