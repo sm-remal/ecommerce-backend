@@ -3,12 +3,14 @@ import asyncHandler from "../../utility/asyncHandler";
 import { AppError } from "../../utility/AppError";
 import { responseMessages } from "../../utility/responseMessages";
 import sendResponse from "../../utility/sendResponse";
+import { isAdminRequest, type AuthenticatedRequest } from "../../middleware/auth";
 import { ReviewService } from "./review.service";
 import {
     parseCreateReviewPayload,
     parseReviewListFilters,
     parseUpdateReviewPayload,
     parseUpdateReviewStatusPayload,
+    toPublicReview,
 } from "./review.validation";
 
 const getParamValue = (value: unknown) => typeof value === "string" ? value : undefined;
@@ -23,17 +25,27 @@ const createReview = asyncHandler(async (req: Request, res: Response) => {
     });
 });
 
-const getReviews = asyncHandler(async (req: Request, res: Response) => {
-    const reviews = await ReviewService.getReviews(parseReviewListFilters(req.query));
+const getReviews = asyncHandler(async (req: AuthenticatedRequest, res: Response) => {
+    const isAdmin = isAdminRequest(req);
+    const filters = parseReviewListFilters(req.query);
+
+    // Guests only ever see approved reviews (no moderation queue, no emails).
+    if (!isAdmin) {
+        filters.status = true;
+    }
+
+    const reviews = await ReviewService.getReviews(filters, { allowEmailSearch: isAdmin });
 
     sendResponse(res, 200, {
         success: true,
         message: responseMessages.review.listed,
-        data: reviews,
+        data: isAdmin
+            ? reviews
+            : { ...reviews, items: reviews.items.map(toPublicReview) },
     });
 });
 
-const getReviewById = asyncHandler(async (req: Request, res: Response) => {
+const getReviewById = asyncHandler(async (req: AuthenticatedRequest, res: Response) => {
     const id = getParamValue(req.params.id);
     if (!id) {
         throw new AppError(400, responseMessages.common.invalidInput);
@@ -41,10 +53,23 @@ const getReviewById = asyncHandler(async (req: Request, res: Response) => {
 
     const review = await ReviewService.getReviewById(id);
 
+    if (isAdminRequest(req)) {
+        sendResponse(res, 200, {
+            success: true,
+            message: responseMessages.review.found,
+            data: review,
+        });
+        return;
+    }
+
+    if (!review.status) {
+        throw new AppError(404, responseMessages.common.notFound);
+    }
+
     sendResponse(res, 200, {
         success: true,
         message: responseMessages.review.found,
-        data: review,
+        data: toPublicReview(review),
     });
 });
 

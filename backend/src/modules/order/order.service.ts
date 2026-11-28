@@ -56,12 +56,21 @@ type DiscountRule = {
 
 const roundMoney = (value: number) => Math.round(value * 100) / 100;
 
+// Returns undefined when the rule would make the item free or negative (e.g. a
+// category-wide FIXED 500 campaign hitting a 300 product). Such a rule is a
+// misconfiguration for that product, so it is skipped instead of giving the
+// item away.
 const applyDiscount = (price: number, rule: DiscountRule) => {
     const discounted = rule.type === "PERCENTAGE"
-        ? price - (price * Math.min(rule.value, 100)) / 100
+        ? price - (price * rule.value) / 100
         : price - rule.value;
 
-    return Math.max(discounted, 0);
+    if (!(discounted > 0)) {
+        console.warn(`Skipping ${rule.type} ${rule.value} discount: it would price an item at ${discounted}`);
+        return undefined;
+    }
+
+    return discounted;
 };
 
 const isWithinWindow = (now: Date, start: Date | null, end: Date | null) => (
@@ -117,7 +126,7 @@ type ActiveCampaign = Awaited<ReturnType<typeof loadActiveCampaigns>>[number];
 // stack, so the total can never fall below what the admin configured.
 const calculateUnitPrice = (product: OrderProduct, campaigns: ActiveCampaign[], now: Date) => {
     const listPrice = Number(product.price);
-    const candidates = [listPrice];
+    const candidates: (number | undefined)[] = [listPrice];
 
     if (product.salePrice !== null) {
         const salePrice = Number(product.salePrice);
@@ -150,7 +159,7 @@ const calculateUnitPrice = (product: OrderProduct, campaigns: ActiveCampaign[], 
         }
     }
 
-    return roundMoney(Math.min(...candidates));
+    return roundMoney(Math.min(...candidates.filter((price): price is number => typeof price === "number")));
 };
 
 const assertOrderableByCustomer = (product: OrderProduct, quantity: number) => {

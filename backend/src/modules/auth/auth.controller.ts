@@ -60,14 +60,18 @@ const login = asyncHandler(async (req: Request, res: Response) => {
 
 const forgotPassword = asyncHandler(async (req: Request, res: Response) => {
     const result = await AuthService.forgotPassword(req.body);
-    const responseData = config.node_env === "production"
-        ? { expiresAt: result.expiresAt }
-        : result;
+
+    // The reset token is delivered only by email. Returning it (or anything
+    // that differs between known and unknown emails) would let anyone take
+    // over an account or enumerate registered emails. For local testing
+    // without SMTP, the token is printed to the server console in development.
+    if (config.node_env === "development" && "resetToken" in result) {
+        console.info(`[dev] Password reset token for ${req.body?.email}: ${result.resetToken}`);
+    }
 
     res.status(200).json({
         success: true,
         message: result.message,
-        data: responseData,
     });
 });
 

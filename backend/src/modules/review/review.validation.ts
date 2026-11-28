@@ -32,11 +32,13 @@ const reviewBaseSchema = z.object({
     customerName: z.string().trim().min(1).max(120),
     email: z.string().trim().email().optional(),
     rating: z.coerce.number().int().min(1).max(5),
-    comment: z.string().trim().optional(),
+    comment: z.string().trim().max(2000).optional(),
     status: z.boolean().optional(),
 });
 
-export const createReviewSchema = reviewBaseSchema;
+// Public endpoint: customers must never set moderation status themselves.
+// Zod strips the unknown `status` key, so new reviews always await approval.
+export const createReviewSchema = reviewBaseSchema.omit({ status: true });
 
 export const updateReviewSchema = reviewBaseSchema.partial();
 
@@ -68,7 +70,6 @@ export const parseCreateReviewPayload = (payload: unknown): CreateReviewPayload 
             rating: parsed.rating,
             ...(typeof parsed.email !== "undefined" ? { email: parsed.email } : {}),
             ...(typeof parsed.comment !== "undefined" ? { comment: parsed.comment } : {}),
-            ...(typeof parsed.status !== "undefined" ? { status: parsed.status } : {}),
         };
     } catch (error) {
         if (error instanceof z.ZodError) {
@@ -157,7 +158,10 @@ export const mapReview = (review: ReviewRecord): ReviewItem => ({
     product: review.product,
 });
 
-export const buildReviewWhereClause = (filters: ReviewListFilters) => {
+// Public shape: reviewer email is private and only visible to admins.
+export const toPublicReview = ({ email: _email, ...review }: ReviewItem): Omit<ReviewItem, "email"> => review;
+
+export const buildReviewWhereClause = (filters: ReviewListFilters, options: { allowEmailSearch?: boolean } = {}) => {
     const where: Record<string, unknown> = {};
 
     if (filters.productId) {
@@ -174,9 +178,10 @@ export const buildReviewWhereClause = (filters: ReviewListFilters) => {
 
     if (filters.search?.trim()) {
         const search = filters.search.trim();
+        // Guests must not be able to probe reviewer emails via search.
         where.OR = [
             { customerName: { contains: search } },
-            { email: { contains: search } },
+            ...(options.allowEmailSearch ? [{ email: { contains: search } }] : []),
             { comment: { contains: search } },
         ];
     }
@@ -190,7 +195,8 @@ export const buildCreateReviewData = (payload: CreateReviewPayload) => ({
     email: payload.email?.trim() || null,
     rating: payload.rating,
     comment: payload.comment?.trim() || null,
-    status: typeof payload.status === "undefined" ? false : payload.status,
+    // Every new review starts unapproved; admins publish via PATCH /:id/status.
+    status: false,
 });
 
 export const buildUpdateReviewData = (payload: UpdateReviewPayload) => ({

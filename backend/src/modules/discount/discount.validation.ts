@@ -181,8 +181,8 @@ export const validateDiscountPayload = (payload: CreateDiscountPayload | UpdateD
         throw new AppError(400, "Valid discount value is required");
     }
 
-    if (payload.type === "PERCENTAGE" && value > 100) {
-        throw new AppError(400, "Percentage discount cannot be greater than 100");
+    if (payload.type === "PERCENTAGE" && value >= 100) {
+        throw new AppError(400, "Percentage discount must be less than 100");
     }
 
     if (!isUpdate || typeof payload.startDate !== "undefined" || typeof payload.endDate !== "undefined") {
@@ -193,7 +193,7 @@ export const validateDiscountPayload = (payload: CreateDiscountPayload | UpdateD
             throw new AppError(400, "Discount start and end date are required");
         }
 
-        if (startDate && endDate && endDate < startDate) {
+        if (startDate && endDate && endDate <= startDate) {
             throw new AppError(400, "Discount end date must be after start date");
         }
     }

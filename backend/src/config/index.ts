@@ -14,7 +14,11 @@ const envBoolean = (defaultValue: boolean) => z.preprocess(
 );
 
 const envSchema = z.object({
-    NODE_ENV: z.enum(["development", "test", "production"]).default("development"),
+    // Required on purpose: defaulting to "development" on a forgotten
+    // production setting would enable stack traces and insecure cookies.
+    NODE_ENV: z.enum(["development", "test", "production"], {
+        error: "NODE_ENV is required and must be development, test or production",
+    }),
     PORT: z.coerce.number().int().positive().default(5000),
     DATABASE_URL: z.string().optional(),
     DATABASE_HOST: z.string().min(1, "DATABASE_HOST is required"),
@@ -41,7 +45,17 @@ const envSchema = z.object({
     CLOUDINARY_API_SECRET: optionalString,
     CLOUDINARY_FOLDER: z.string().default("perfect-gifts"),
     REDIS_URL: optionalString,
-    TRUST_PROXY: envBoolean(false),
+    // Number of reverse proxies in front of the app (e.g. 1 for Nginx), or
+    // false. A number makes req.ip the client address as seen by the nearest
+    // proxy. "true" trusts every hop, so clients can spoof X-Forwarded-For —
+    // avoid it in production.
+    TRUST_PROXY: z.preprocess(
+        (value) => value === "" ? undefined : value,
+        z.union([
+            z.string().regex(/^\d+$/).transform(Number),
+            z.stringbool(),
+        ]).default(false),
+    ),
 }).superRefine((env, ctx) => {
     if (env.NODE_ENV === "production" && !env.REDIS_URL) {
         ctx.addIssue({

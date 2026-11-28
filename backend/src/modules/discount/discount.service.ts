@@ -202,6 +202,21 @@ const updateDiscount = async (id: string, payload: UpdateDiscountPayload) => {
         validateSyncDiscountTargetsPayload(payload);
         await ensureDiscountExists(id);
 
+        // Re-validate the merged result: a partial PATCH like {value: 150} on a
+        // stored PERCENTAGE discount, or {endDate} before the stored startDate,
+        // passes the payload-only check above.
+        const existing = await prisma.discount.findUniqueOrThrow({
+            where: { id },
+            select: { name: true, type: true, value: true, startDate: true, endDate: true },
+        });
+        validateDiscountPayload({
+            name: payload.name ?? existing.name,
+            type: payload.type ?? existing.type,
+            value: typeof payload.value !== "undefined" ? payload.value : Number(existing.value),
+            startDate: typeof payload.startDate !== "undefined" ? payload.startDate : existing.startDate,
+            endDate: typeof payload.endDate !== "undefined" ? payload.endDate : existing.endDate,
+        } as CreateDiscountPayload);
+
         const productIds = typeof payload.productIds === "undefined" ? undefined : normalizeIds(payload.productIds);
         const categoryIds = typeof payload.categoryIds === "undefined" ? undefined : normalizeIds(payload.categoryIds);
 

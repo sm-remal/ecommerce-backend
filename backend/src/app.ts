@@ -42,6 +42,10 @@ const app: Application = express();
 app.disable("x-powered-by");
 app.set("trust proxy", config.trust_proxy);
 
+if (config.trust_proxy === true && config.node_env === "production") {
+    console.warn("TRUST_PROXY=true trusts every X-Forwarded-For hop, so clients can spoof their IP and bypass rate limits. Set TRUST_PROXY to the number of proxies (e.g. 1).");
+}
+
 // Middleware
 app.use(securityHeaders);
 app.use(requestLogger);

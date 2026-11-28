@@ -7,6 +7,7 @@ import { responseMessages } from "../utility/responseMessages";
 type ErrorResponse = {
     success: false;
     message: string;
+    requestId?: string;
     error?: unknown;
     stack?: string;
 };
@@ -60,8 +61,15 @@ const getErrorMessage = (error: unknown, statusCode: number) => {
         }
     }
 
-    if (error instanceof Error) {
-        return error.message || responseMessages.common.serverError;
+    // Only messages we wrote on purpose (AppError) may reach the client for
+    // non-5xx errors. Anything else — Prisma "Invalid invocation in D:\...",
+    // Redis "ECONNREFUSED host:port", Cloudinary/SMTP details — stays server-side.
+    if (error instanceof AppError && statusCode < 500) {
+        return error.message || responseMessages.common.invalidInput;
+    }
+
+    if (config.node_env === "development" && error instanceof Error && error.message) {
+        return error.message;
     }
 
     return statusCode >= 500 ? responseMessages.common.serverError : responseMessages.common.invalidInput;
@@ -81,9 +89,26 @@ export const globalErrorHandler: ErrorRequestHandler = (error, req, res, next) =
     }
 
     const statusCode = getStatusCode(error);
+    const requestId = req.headers["x-request-id"]?.toString();
+
+    if (statusCode >= 500) {
+        // Full details go to the server log; the client gets the requestId to
+        // quote in a bug report so the log line can be found.
+        console.error(JSON.stringify({
+            level: "error",
+            requestId,
+            method: req.method,
+            path: req.originalUrl,
+            statusCode,
+            message: error instanceof Error ? error.message : String(error),
+            stack: error instanceof Error ? error.stack : undefined,
+        }));
+    }
+
     const payload: ErrorResponse = {
         success: false,
         message: getErrorMessage(error, statusCode),
+        ...(statusCode >= 500 && requestId ? { requestId } : {}),
         ...(error instanceof ZodError ? { error: error.issues } : {}),
         ...(config.node_env === "development" && error instanceof Error ? { stack: error.stack } : {}),
     };

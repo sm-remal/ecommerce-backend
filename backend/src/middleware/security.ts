@@ -76,29 +76,81 @@ const cleanupRateLimitStore = () => {
     lastCleanupAt = now;
 };
 
-const getRedisClient = async () => {
+const redisRetryDelayMs = 30 * 1000;
+const redisCommandTimeoutMs = 500;
+let redisLastFailureAt = 0;
+
+// Returns a ready Redis client, or undefined so the caller falls back to the
+// in-memory limiter. A failed connect is never cached forever: after a short
+// cool-down the next request tries again, so a Redis restart can't take the
+// whole API down until the Node process is restarted.
+const getRedisClient = async (): Promise<RedisClientType | undefined> => {
     if (!config.redis_url) {
         return undefined;
     }
 
-    if (redisClient?.isOpen) {
-        return redisClient;
+    if (redisClient) {
+        // While the client is reconnecting, commands would queue and hang the
+        // request; use the memory limiter until it is ready again.
+        return redisClient.isReady ? redisClient : undefined;
+    }
+
+    if (Date.now() - redisLastFailureAt < redisRetryDelayMs) {
+        return undefined;
     }
 
     if (!redisConnectPromise) {
-        const client = createClient({ url: config.redis_url });
+        let hasConnected = false;
+        const client = createClient({
+            url: config.redis_url,
+            socket: {
+                connectTimeout: 2000,
+                // node-redis retries forever by default, so connect() never
+                // rejects while Redis is down and every request would hang.
+                // Give up quickly on the first connect (memory fallback kicks
+                // in); once connected, keep reconnecting in the background.
+                reconnectStrategy: (retries) => {
+                    if (!hasConnected && retries >= 2) {
+                        return new Error("Redis unavailable");
+                    }
+
+                    return Math.min((retries + 1) * 200, 2000);
+                },
+            },
+        });
         client.on("error", (error) => {
             console.error("Redis rate limiter error", error);
         });
 
-        redisConnectPromise = client.connect().then(() => {
-            redisClient = client as RedisClientType;
-            return redisClient;
-        });
+        redisConnectPromise = client.connect()
+            .then(() => {
+                hasConnected = true;
+                redisClient = client as RedisClientType;
+                return redisClient;
+            })
+            .catch((error) => {
+                console.error("Redis connect failed, using in-memory rate limiting", error);
+                redisLastFailureAt = Date.now();
+                redisConnectPromise = undefined;
+                void client.destroy?.();
+                throw error;
+            });
     }
 
-    return redisConnectPromise;
+    try {
+        return await redisConnectPromise;
+    } catch {
+        return undefined;
+    }
 };
+
+const withTimeout = <T>(promise: Promise<T>, ms: number) => new Promise<T>((resolve, reject) => {
+    const timer = setTimeout(() => reject(new Error(`Redis command timed out after ${ms}ms`)), ms);
+    promise.then(
+        (value) => { clearTimeout(timer); resolve(value); },
+        (error) => { clearTimeout(timer); reject(error); },
+    );
+});
 
 const incrementRedisRateLimit = async (key: string, windowMs: number) => {
     const client = await getRedisClient();
@@ -107,17 +159,23 @@ const incrementRedisRateLimit = async (key: string, windowMs: number) => {
         return undefined;
     }
 
-    const count = await client.incr(key);
-    if (count === 1) {
-        await client.pExpire(key, windowMs);
+    try {
+        const run = async () => {
+            const count = await client.incr(key);
+            if (count === 1) {
+                await client.pExpire(key, windowMs);
+            }
+
+            const ttl = await client.pTTL(key);
+            return { count, resetAt: Date.now() + Math.max(ttl, 0) };
+        };
+
+        return await withTimeout(run(), redisCommandTimeoutMs);
+    } catch (error) {
+        // Never fail the request because the limiter's store is unhealthy.
+        console.error("Redis rate limit failed, using in-memory fallback", error);
+        return undefined;
     }
-
-    const ttl = await client.pTTL(key);
-
-    return {
-        count,
-        resetAt: Date.now() + Math.max(ttl, 0),
-    };
 };
 
 export const securityHeaders: RequestHandler = (req, res, next) => {

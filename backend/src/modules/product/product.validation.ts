@@ -4,6 +4,7 @@ import { AppError } from "../../utility/AppError";
 import slugify from "../../utility/slugify";
 import type {
     CreateProductPayload,
+    DiscountType,
     ProductImagePayload,
     ProductItem,
     ProductListFilters,
@@ -512,4 +513,94 @@ export const validateProductPayload = (payload: CreateProductPayload | UpdatePro
     if (payload.discountType && !discountTypes.includes(payload.discountType)) {
         throw new AppError(400, "Invalid discount type");
     }
+
+    // Stock values feed Product.stock and Inventory.quantity directly, so
+    // reject negatives, fractions and non-numbers before they reach the DB.
+    for (const field of ["stock", "lowStockThreshold"] as const) {
+        const value = payload[field];
+        if (typeof value === "undefined") {
+            continue;
+        }
+
+        const numeric = Number(value);
+        if (value === null || !Number.isInteger(numeric) || numeric < 0 || numeric > 1_000_000) {
+            throw new AppError(400, `${field} must be a whole number between 0 and 1000000`);
+        }
+    }
+
+    for (const field of ["salePrice", "costPrice", "discountValue"] as const) {
+        const value = payload[field];
+        if (value === null || typeof value === "undefined") {
+            continue;
+        }
+
+        const numeric = Number(value);
+        if (!Number.isFinite(numeric) || numeric < 0) {
+            throw new AppError(400, `${field} must be a valid non-negative number`);
+        }
+    }
+};
+
+type ProductPricingState = {
+    price: number;
+    salePrice: number | null;
+    discountType: DiscountType | null;
+    discountValue: number | null;
+    discountStartAt: Date | null;
+    discountEndAt: Date | null;
+};
+
+// Cross-field pricing rules. Must run on the *merged* state (stored row +
+// patch) on update; otherwise a PATCH {discountValue:150} on a product whose
+// stored type is PERCENTAGE would slip through and make the item free.
+export const assertProductPricingRules = (state: ProductPricingState) => {
+    if (state.salePrice !== null && state.salePrice >= state.price) {
+        throw new AppError(400, "Sale price must be lower than the regular price");
+    }
+
+    const hasType = state.discountType !== null;
+    const hasValue = state.discountValue !== null && state.discountValue > 0;
+
+    if (hasType !== hasValue) {
+        throw new AppError(400, "Discount type and a positive discount value must be set together");
+    }
+
+    if (state.discountType === "PERCENTAGE" && state.discountValue !== null && state.discountValue >= 100) {
+        throw new AppError(400, "Percentage discount must be less than 100");
+    }
+
+    if (state.discountType === "FIXED" && state.discountValue !== null && state.discountValue >= state.price) {
+        throw new AppError(400, "Fixed discount must be lower than the product price");
+    }
+
+    if (state.discountStartAt && state.discountEndAt && state.discountEndAt <= state.discountStartAt) {
+        throw new AppError(400, "Discount end date must be after the start date");
+    }
+};
+
+const toNullableNumber = (value: unknown) => value === null || typeof value === "undefined" ? null : Number(value);
+
+export const buildProductPricingState = (
+    payload: CreateProductPayload | UpdateProductPayload,
+    existing?: {
+        price: unknown;
+        salePrice: unknown;
+        discountType: DiscountType | null;
+        discountValue: unknown;
+        discountStartAt: Date | null;
+        discountEndAt: Date | null;
+    },
+): ProductPricingState => {
+    const pick = <K extends keyof ProductPricingState>(key: K, fromPayload: () => ProductPricingState[K], fromExisting: () => ProductPricingState[K]) => (
+        typeof payload[key as keyof typeof payload] !== "undefined" || !existing ? fromPayload() : fromExisting()
+    );
+
+    return {
+        price: pick("price", () => Number(payload.price), () => Number(existing!.price)),
+        salePrice: pick("salePrice", () => toNullableNumber(payload.salePrice), () => toNullableNumber(existing!.salePrice)),
+        discountType: pick("discountType", () => payload.discountType ?? null, () => existing!.discountType),
+        discountValue: pick("discountValue", () => toNullableNumber(payload.discountValue), () => toNullableNumber(existing!.discountValue)),
+        discountStartAt: pick("discountStartAt", () => parseDateValue(payload.discountStartAt), () => existing!.discountStartAt),
+        discountEndAt: pick("discountEndAt", () => parseDateValue(payload.discountEndAt), () => existing!.discountEndAt),
+    };
 };

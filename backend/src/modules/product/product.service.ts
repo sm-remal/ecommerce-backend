@@ -1,8 +1,10 @@
 import { prisma } from "../../lib/prisma";
 import { AppError } from "../../utility/AppError";
 import {
+    assertProductPricingRules,
     buildPagination,
     buildProductOrderBy,
+    buildProductPricingState,
     buildProductWhereClause,
     calculateStockStatus,
     ensureProductBrandExists,
@@ -44,11 +46,12 @@ const getProductWithRelations = async (id: string) => {
 const createProduct = async (payload: CreateProductPayload, userId?: string) => {
     try {
         validateProductPayload(payload);
+        assertProductPricingRules(buildProductPricingState(payload));
 
         const name = payload.name.trim();
         const sku = payload.sku.trim();
-        const stock = Number.isFinite(payload.stock) ? Number(payload.stock) : 0;
-        const lowStockThreshold = Number.isFinite(payload.lowStockThreshold) ? Number(payload.lowStockThreshold) : 3;
+        const stock = typeof payload.stock !== "undefined" ? Number(payload.stock) : 0;
+        const lowStockThreshold = typeof payload.lowStockThreshold !== "undefined" ? Number(payload.lowStockThreshold) : 3;
         const stockStatus = calculateStockStatus(stock, lowStockThreshold, payload.stockStatus);
         const slug = await generateUniqueProductSlug(payload.slug?.trim() || name);
 
@@ -196,12 +199,20 @@ const updateProduct = async (id: string, payload: UpdateProductPayload, userId?:
                 sku: true,
                 stock: true,
                 lowStockThreshold: true,
+                price: true,
+                salePrice: true,
+                discountType: true,
+                discountValue: true,
+                discountStartAt: true,
+                discountEndAt: true,
             },
         });
 
         if (!existingProduct) {
             throw new AppError(404, responseMessages.common.notFound);
         }
+
+        assertProductPricingRules(buildProductPricingState(payload, existingProduct));
 
         if (payload.categoryId) {
             await ensureProductCategoryExists(payload.categoryId);

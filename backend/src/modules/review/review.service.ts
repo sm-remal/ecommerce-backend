@@ -17,14 +17,14 @@ import {
     reviewInclude,
 } from "./review.validation";
 
-const ensureReviewProductExists = async (productId: string) => {
+const ensureReviewProductExists = async (productId: string, options: { publishedOnly?: boolean } = {}) => {
     try {
         const product = await prisma.product.findUnique({
             where: { id: productId },
-            select: { id: true },
+            select: { id: true, status: true },
         });
 
-        if (!product) {
+        if (!product || (options.publishedOnly && product.status !== "PUBLISHED")) {
             throw new AppError(404, "Product not found");
         }
     } catch (error) {
@@ -34,7 +34,8 @@ const ensureReviewProductExists = async (productId: string) => {
 
 const createReview = async (payload: CreateReviewPayload) => {
     try {
-        await ensureReviewProductExists(payload.productId);
+        // Public endpoint: customers can only review products on the storefront.
+        await ensureReviewProductExists(payload.productId, { publishedOnly: true });
 
         const review = await prisma.review.create({
             data: buildCreateReviewData(payload),
@@ -47,9 +48,9 @@ const createReview = async (payload: CreateReviewPayload) => {
     }
 };
 
-const getReviews = async (filters: ReviewListFilters = {}) => {
+const getReviews = async (filters: ReviewListFilters = {}, options: { allowEmailSearch?: boolean } = {}) => {
     try {
-        const where = buildReviewWhereClause(filters);
+        const where = buildReviewWhereClause(filters, options);
         const { page, limit, skip } = buildPagination(filters);
         const [reviews, total] = await Promise.all([
             prisma.review.findMany({
