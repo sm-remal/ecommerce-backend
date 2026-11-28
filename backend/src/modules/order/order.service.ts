@@ -1,5 +1,7 @@
 import crypto from "node:crypto";
 import { prisma } from "../../lib/prisma";
+import { escapeHtml, getAdminNotificationEmail } from "../../utility/adminNotification";
+import { sendEmailSafely } from "../../utility/sendEmail";
 import { calculateUnitPrice, loadActiveCampaigns, roundMoney } from "../product/product.pricing";
 import { AppError } from "../../utility/AppError";
 import { buildPagination, buildPaginationMeta } from "../../utility/pagination";
@@ -38,6 +40,73 @@ const isOrderNumberCollision = (error: unknown) => (
 );
 
 const maxOrderNumberAttempts = 3;
+
+const channelLabels: Record<string, string> = {
+    WHATSAPP: "WhatsApp",
+    MESSENGER: "Messenger",
+    EMAIL_FORM: "Website form",
+};
+
+const formatTaka = (value: number | null) => value === null ? "-" : `৳${value.toLocaleString("en-US", { maximumFractionDigits: 2 })}`;
+
+// README: "Admin receives" new inquiries. Without this, orders placed through
+// the website sat unnoticed until someone opened the dashboard.
+const sendNewOrderEmail = async (order: ReturnType<typeof mapOrder>) => {
+    const adminEmail = await getAdminNotificationEmail();
+    const channel = channelLabels[order.channel] || order.channel;
+    const placedAt = order.createdAt.toLocaleString("en-GB", { timeZone: "Asia/Dhaka" });
+
+    const text = [
+        `New order inquiry ${order.orderNumber} (${channel})`,
+        "",
+        `Customer: ${order.customerName}`,
+        `Phone: ${order.phone}`,
+        `Email: ${order.email || "Not provided"}`,
+        `Address: ${order.address}`,
+        `Placed at: ${placedAt} (Dhaka)`,
+        "",
+        "Items:",
+        ...order.items.map((item) => `- ${item.productName} x ${item.quantity} @ ${formatTaka(item.unitPrice)} = ${formatTaka(item.subtotal)}`),
+        "",
+        `Estimated total: ${formatTaka(order.estimatedTotal)}`,
+        ...(order.message ? ["", "Message:", order.message] : []),
+    ].join("\n");
+
+    const itemRows = order.items.map((item) => [
+        "<tr>",
+        `<td>${escapeHtml(item.productName)}</td>`,
+        `<td align="right">${item.quantity}</td>`,
+        `<td align="right">${escapeHtml(formatTaka(item.unitPrice))}</td>`,
+        `<td align="right">${escapeHtml(formatTaka(item.subtotal))}</td>`,
+        "</tr>",
+    ].join("")).join("");
+
+    const html = [
+        `<h2>New order inquiry ${escapeHtml(order.orderNumber)}</h2>`,
+        `<p>Received via <strong>${escapeHtml(channel)}</strong> at ${escapeHtml(placedAt)} (Dhaka).</p>`,
+        "<table cellpadding=\"6\" border=\"1\" style=\"border-collapse:collapse\">",
+        `<tr><td><strong>Customer</strong></td><td>${escapeHtml(order.customerName)}</td></tr>`,
+        `<tr><td><strong>Phone</strong></td><td>${escapeHtml(order.phone)}</td></tr>`,
+        `<tr><td><strong>Email</strong></td><td>${escapeHtml(order.email || "Not provided")}</td></tr>`,
+        `<tr><td><strong>Address</strong></td><td>${escapeHtml(order.address)}</td></tr>`,
+        "</table>",
+        "<h3>Items</h3>",
+        "<table cellpadding=\"6\" border=\"1\" style=\"border-collapse:collapse\">",
+        "<tr><th align=\"left\">Product</th><th>Qty</th><th>Unit price</th><th>Subtotal</th></tr>",
+        itemRows,
+        `<tr><td colspan="3" align="right"><strong>Estimated total</strong></td><td align="right"><strong>${escapeHtml(formatTaka(order.estimatedTotal))}</strong></td></tr>`,
+        "</table>",
+        ...(order.message ? ["<h3>Message</h3>", `<p>${escapeHtml(order.message).replace(/\n/g, "<br>")}</p>`] : []),
+    ].join("");
+
+    await sendEmailSafely({
+        to: adminEmail,
+        subject: `[Perfect Gifts Station] New order ${order.orderNumber} from ${order.customerName}`,
+        text,
+        html,
+        ...(order.email ? { replyTo: order.email } : {}),
+    });
+};
 
 type OrderContext = {
     // Admins may add manual (non-catalog) lines with their own price, may
@@ -224,7 +293,18 @@ const createOrder = async (payload: CreateOrderPayload, context: OrderContext = 
 
         for (let attempt = 1; ; attempt += 1) {
             try {
-                return mapOrder(await createWithOrderNumber(generateOrderNumber()));
+                const order = mapOrder(await createWithOrderNumber(generateOrderNumber()));
+
+                // Customer inquiries notify the admin. Orders an admin keys in
+                // themselves don't. Fire-and-forget: a slow or broken SMTP
+                // server must never fail or delay the customer's order.
+                if (!context.isAdmin) {
+                    void sendNewOrderEmail(order).catch((error) => {
+                        console.error(`New order email failed for ${order.orderNumber}`, error);
+                    });
+                }
+
+                return order;
             } catch (error) {
                 if (!isOrderNumberCollision(error) || attempt >= maxOrderNumberAttempts) {
                     throw error;

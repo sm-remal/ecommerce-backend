@@ -62,6 +62,18 @@ const escapeSmtpData = (message: string) => message
     .replace(/\r?\n/g, "\r\n")
     .replace(/^\./gm, "..");
 
+// Non-ASCII headers (e.g. a Bangla customer name in the subject) must be
+// RFC 2047 encoded, otherwise mail clients show garbage.
+const encodeHeaderValue = (value: string) => {
+    const clean = sanitizeHeader(value);
+    return /^[\x20-\x7E]*$/.test(clean) ? clean : `=?UTF-8?B?${encodeBase64(clean)}?=`;
+};
+
+// Base64 body in 76-char lines: safe for any SMTP server (8bit bodies need
+// 8BITMIME support, and a long Bangla line — 3 bytes per letter — easily
+// exceeds the 998-byte SMTP line limit and gets rejected).
+const encodeBody = (value: string) => encodeBase64(value).replace(/.{1,76}/g, "$&\r\n").trimEnd();
+
 const buildEmailMessage = (options: SendEmailOptions, smtpConfig: SmtpConfig) => {
     const boundary = `pgs-${Date.now()}-${Math.random().toString(16).slice(2)}`;
     const text = options.text || options.html?.replace(/<[^>]+>/g, " ") || "";
@@ -70,22 +82,22 @@ const buildEmailMessage = (options: SendEmailOptions, smtpConfig: SmtpConfig) =>
     return [
         `From: ${sanitizeHeader(smtpConfig.from)}`,
         `To: ${formatAddressList(options.to)}`,
-        `Subject: ${sanitizeHeader(options.subject)}`,
+        `Subject: ${encodeHeaderValue(options.subject)}`,
         ...(options.replyTo ? [`Reply-To: ${sanitizeHeader(options.replyTo)}`] : []),
         "MIME-Version: 1.0",
         `Content-Type: multipart/alternative; boundary="${boundary}"`,
         "",
         `--${boundary}`,
         "Content-Type: text/plain; charset=utf-8",
-        "Content-Transfer-Encoding: 8bit",
+        "Content-Transfer-Encoding: base64",
         "",
-        text,
+        encodeBody(text),
         "",
         `--${boundary}`,
         "Content-Type: text/html; charset=utf-8",
-        "Content-Transfer-Encoding: 8bit",
+        "Content-Transfer-Encoding: base64",
         "",
-        html,
+        encodeBody(html),
         "",
         `--${boundary}--`,
     ].join("\r\n");
