@@ -48,7 +48,7 @@ const orderItemSchema = z.object({
     productId: z.union([z.string().trim().min(1), z.null()]).optional(),
     productName: z.string().trim().min(1).optional(),
     unitPrice: z.coerce.number().nonnegative().optional(),
-    quantity: z.coerce.number().int().positive().optional(),
+    quantity: z.coerce.number().int().positive().max(1000).optional(),
 }).superRefine((item, context) => {
     if (!item.productId && (!item.productName || typeof item.unitPrice === "undefined")) {
         context.addIssue({
@@ -65,7 +65,7 @@ const createOrderSchema = z.object({
     address: z.string().trim().min(1),
     message: z.string().trim().optional(),
     channel: z.enum(orderSources),
-    items: z.array(orderItemSchema).min(1),
+    items: z.array(orderItemSchema).min(1).max(50),
 });
 
 const updateOrderSchema = createOrderSchema.partial().extend({

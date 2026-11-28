@@ -212,6 +212,62 @@ export const authRateLimiter = rateLimiter({
     keyPrefix: "auth",
 });
 
+const unsafeMethods = new Set(["POST", "PUT", "PATCH", "DELETE"]);
+
+const getRequestOrigin = (req: Request) => {
+    const origin = req.headers.origin;
+    if (origin && origin !== "null") {
+        return origin;
+    }
+
+    const referer = req.headers.referer;
+    if (referer) {
+        try {
+            return new URL(referer).origin;
+        } catch {
+            return "invalid";
+        }
+    }
+
+    // "null" origin (sandboxed iframe / file://) is never a trusted frontend.
+    return origin === "null" ? "null" : undefined;
+};
+
+// CSRF protection via Origin verification (OWASP). Auth cookies are sent with
+// SameSite=None in production, so a malicious site could submit a form to this
+// API with the admin's cookies. Browsers always attach Origin (or Referer) to
+// cross-site state-changing requests, so rejecting unknown origins blocks that.
+// Requests with neither header come from non-browser clients (curl, server to
+// server), which cannot ride a victim's cookies, so they are allowed.
+export const csrfProtection: RequestHandler = (req, res, next) => {
+    if (!unsafeMethods.has(req.method)) {
+        next();
+        return;
+    }
+
+    const allowedOrigins = getCorsOrigin();
+
+    // No APP_URL configured in development: CORS allows any origin too.
+    if (allowedOrigins === true) {
+        next();
+        return;
+    }
+
+    const requestOrigin = getRequestOrigin(req);
+
+    if (!requestOrigin) {
+        next();
+        return;
+    }
+
+    if (Array.isArray(allowedOrigins) && allowedOrigins.includes(requestOrigin)) {
+        next();
+        return;
+    }
+
+    next(new AppError(403, "Forbidden: request origin is not allowed"));
+};
+
 export const getCorsOrigin = () => {
     if (!config.app_url) {
         return config.node_env === "production" ? false : true;

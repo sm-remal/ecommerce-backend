@@ -4,6 +4,7 @@ import jwt, { type JwtPayload, type Secret, type SignOptions } from "jsonwebtoke
 import config from "../../config";
 import { prisma } from "../../lib/prisma";
 import { AppError } from "../../utility/AppError";
+import { isEmailConfigured, sendEmailSafely } from "../../utility/sendEmail";
 import type {
     AuthResponse,
     AuthTokens,
@@ -214,6 +215,59 @@ const login = async (payload: LoginPayload): Promise<AuthResponse> => {
     }
 };
 
+const escapeHtml = (value: string) => value
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;")
+    .replace(/"/g, "&quot;")
+    .replace(/'/g, "&#39;");
+
+const buildPasswordResetLink = (resetToken: string) => {
+    const firstAppUrl = config.app_url?.split(",").map((url) => url.trim()).find(Boolean);
+    const baseUrl = config.password_reset_url || (firstAppUrl ? `${firstAppUrl.replace(/\/+$/, "")}/reset-password` : undefined);
+
+    if (!baseUrl) {
+        return undefined;
+    }
+
+    const url = new URL(baseUrl);
+    url.searchParams.set("token", resetToken);
+    return url.toString();
+};
+
+const sendPasswordResetEmail = async (user: { name: string; email: string }, resetToken: string, expiresInMinutes: number) => {
+    const resetLink = buildPasswordResetLink(resetToken);
+
+    if (!resetLink || !isEmailConfigured()) {
+        console.error("Password reset email not sent: configure APP_URL (or PASSWORD_RESET_URL) and SMTP settings");
+        return;
+    }
+
+    const text = [
+        `Hello ${user.name},`,
+        "",
+        "We received a request to reset your Perfect Gifts Station password.",
+        `Open this link to set a new password (valid for ${expiresInMinutes} minutes):`,
+        resetLink,
+        "",
+        "If you did not request this, you can ignore this email. Your password will not change.",
+    ].join("\n");
+
+    const html = [
+        `<p>Hello ${escapeHtml(user.name)},</p>`,
+        "<p>We received a request to reset your Perfect Gifts Station password.</p>",
+        `<p><a href="${escapeHtml(resetLink)}">Reset your password</a> (valid for ${expiresInMinutes} minutes)</p>`,
+        "<p>If you did not request this, you can ignore this email. Your password will not change.</p>",
+    ].join("");
+
+    await sendEmailSafely({
+        to: user.email,
+        subject: "[Perfect Gifts Station] Reset your password",
+        text,
+        html,
+    });
+};
+
 const forgotPassword = async (payload: ForgotPasswordPayload) => {
     try {
         const email = normalizeEmail(payload.email || "");
@@ -231,12 +285,25 @@ const forgotPassword = async (payload: ForgotPasswordPayload) => {
         const expiresInMinutes = Number(config.reset_token_expires_in_minutes || 15);
         const expiresAt = new Date(Date.now() + expiresInMinutes * 60 * 1000);
 
-        await prisma.passwordResetToken.create({
-            data: {
-                userId: user.id,
-                tokenHash,
-                expiresAt,
-            },
+        await prisma.$transaction([
+            // Only the newest link should work; retire any older unused ones.
+            prisma.passwordResetToken.updateMany({
+                where: { userId: user.id, usedAt: null },
+                data: { usedAt: new Date() },
+            }),
+            prisma.passwordResetToken.create({
+                data: {
+                    userId: user.id,
+                    tokenHash,
+                    expiresAt,
+                },
+            }),
+        ]);
+
+        // Fire-and-forget: awaiting SMTP would make responses for existing
+        // emails measurably slower, leaking which addresses are registered.
+        void sendPasswordResetEmail(user, resetToken, expiresInMinutes).catch((error) => {
+            console.error("Password reset email failed", error);
         });
 
         return {

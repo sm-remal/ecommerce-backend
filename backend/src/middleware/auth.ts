@@ -25,7 +25,21 @@ const getTokenFromRequest = (req: Request) => {
     return cookieToken || bearerToken;
 };
 
-const getAuthenticatedUser = async (userId: string): Promise<AuthenticatedUser> => {
+// JWT `iat` has 1-second precision, so compare at second granularity: a token
+// issued in the same second as the password change (the fresh login) stays valid.
+const isTokenIssuedBeforePasswordChange = (issuedAt: number | undefined, passwordChangedAt: Date | null) => {
+    if (!passwordChangedAt) {
+        return false;
+    }
+
+    if (typeof issuedAt !== "number") {
+        return true;
+    }
+
+    return issuedAt < Math.floor(passwordChangedAt.getTime() / 1000);
+};
+
+const getAuthenticatedUser = async (userId: string, issuedAt: number | undefined): Promise<AuthenticatedUser> => {
     const user = await prisma.user.findUnique({
         where: { id: userId },
         select: {
@@ -33,6 +47,7 @@ const getAuthenticatedUser = async (userId: string): Promise<AuthenticatedUser> 
             email: true,
             type: true,
             status: true,
+            passwordChangedAt: true,
             roles: {
                 select: {
                     role: {
@@ -63,6 +78,10 @@ const getAuthenticatedUser = async (userId: string): Promise<AuthenticatedUser> 
         throw new AppError(403, "Account is not active");
     }
 
+    if (isTokenIssuedBeforePasswordChange(issuedAt, user.passwordChangedAt)) {
+        throw new AppError(401, "Session expired, please log in again");
+    }
+
     const roles = user.roles.map((userRole) => userRole.role.name);
     const permissions = user.roles.flatMap((userRole) => userRole.role.permissions.flatMap(({ permission }) => [
         permission.name,
@@ -88,7 +107,7 @@ export const authMiddleware = async (req: AuthenticatedRequest, res: Response, n
         }
 
         const decoded = AuthService.verifyAccessToken(token);
-        req.user = await getAuthenticatedUser(decoded.userId);
+        req.user = await getAuthenticatedUser(decoded.userId, decoded.iat);
 
         next();
     } catch (error) {
@@ -109,7 +128,7 @@ export const optionalAuth = async (req: AuthenticatedRequest, res: Response, nex
 
     try {
         const decoded = AuthService.verifyAccessToken(token);
-        req.user = await getAuthenticatedUser(decoded.userId);
+        req.user = await getAuthenticatedUser(decoded.userId, decoded.iat);
     } catch {
         delete req.user;
     }

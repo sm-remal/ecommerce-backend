@@ -43,39 +43,183 @@ const getUniqueOrderNumber = async () => {
     }
 };
 
-const prepareOrderItems = async (items: OrderItemInput[]): Promise<PreparedOrderItem[]> => {
+type OrderContext = {
+    // Admins may add manual (non-catalog) lines with their own price and may
+    // order unpublished / out-of-stock products; public customers may not.
+    isAdmin: boolean;
+};
+
+type DiscountRule = {
+    type: "PERCENTAGE" | "FIXED";
+    value: number;
+};
+
+const roundMoney = (value: number) => Math.round(value * 100) / 100;
+
+const applyDiscount = (price: number, rule: DiscountRule) => {
+    const discounted = rule.type === "PERCENTAGE"
+        ? price - (price * Math.min(rule.value, 100)) / 100
+        : price - rule.value;
+
+    return Math.max(discounted, 0);
+};
+
+const isWithinWindow = (now: Date, start: Date | null, end: Date | null) => (
+    (!start || start <= now) && (!end || end >= now)
+);
+
+const orderProductSelect = {
+    id: true,
+    name: true,
+    categoryId: true,
+    price: true,
+    salePrice: true,
+    discountType: true,
+    discountValue: true,
+    discountStartAt: true,
+    discountEndAt: true,
+    stock: true,
+    stockStatus: true,
+    status: true,
+} as const;
+
+type OrderProduct = Awaited<ReturnType<typeof loadOrderProducts>>[number];
+
+const loadOrderProducts = (productIds: string[]) => prisma.product.findMany({
+    where: { id: { in: productIds } },
+    select: orderProductSelect,
+});
+
+// Active campaign discounts (Discount table) that target any of these
+// products directly or through their category.
+const loadActiveCampaigns = (productIds: string[], categoryIds: string[], now: Date) => prisma.discount.findMany({
+    where: {
+        status: true,
+        startDate: { lte: now },
+        endDate: { gte: now },
+        OR: [
+            { products: { some: { productId: { in: productIds } } } },
+            { categories: { some: { categoryId: { in: categoryIds } } } },
+        ],
+    },
+    select: {
+        type: true,
+        value: true,
+        products: { select: { productId: true } },
+        categories: { select: { categoryId: true } },
+    },
+});
+
+type ActiveCampaign = Awaited<ReturnType<typeof loadActiveCampaigns>>[number];
+
+// The customer gets the single best price among: list price, sale price, the
+// product's own scheduled discount, and any active campaign. Discounts do not
+// stack, so the total can never fall below what the admin configured.
+const calculateUnitPrice = (product: OrderProduct, campaigns: ActiveCampaign[], now: Date) => {
+    const listPrice = Number(product.price);
+    const candidates = [listPrice];
+
+    if (product.salePrice !== null) {
+        const salePrice = Number(product.salePrice);
+        if (salePrice > 0 && salePrice < listPrice) {
+            candidates.push(salePrice);
+        }
+    }
+
+    if (
+        product.discountType
+        && product.discountValue !== null
+        && Number(product.discountValue) > 0
+        && isWithinWindow(now, product.discountStartAt, product.discountEndAt)
+    ) {
+        candidates.push(applyDiscount(listPrice, {
+            type: product.discountType,
+            value: Number(product.discountValue),
+        }));
+    }
+
+    for (const campaign of campaigns) {
+        const targetsProduct = campaign.products.some(({ productId }) => productId === product.id)
+            || campaign.categories.some(({ categoryId }) => categoryId === product.categoryId);
+
+        if (targetsProduct) {
+            candidates.push(applyDiscount(listPrice, {
+                type: campaign.type,
+                value: Number(campaign.value),
+            }));
+        }
+    }
+
+    return roundMoney(Math.min(...candidates));
+};
+
+const assertOrderableByCustomer = (product: OrderProduct, quantity: number) => {
+    if (product.status !== "PUBLISHED") {
+        // Same message as a missing product: don't reveal drafts exist.
+        throw new AppError(404, "One or more ordered products were not found");
+    }
+
+    if (product.stockStatus === "COMING_SOON") {
+        throw new AppError(400, `${product.name} is not available for order yet`);
+    }
+
+    if (quantity > product.stock) {
+        throw new AppError(400, product.stock > 0
+            ? `Only ${product.stock} item(s) of ${product.name} available`
+            : `${product.name} is out of stock`);
+    }
+};
+
+const prepareOrderItems = async (items: OrderItemInput[], context: OrderContext): Promise<PreparedOrderItem[]> => {
     try {
+        const now = new Date();
+        const productIds = Array.from(new Set(items.flatMap((item) => item.productId ? [item.productId] : [])));
+        const products = productIds.length ? await loadOrderProducts(productIds) : [];
+        const productById = new Map(products.map((product) => [product.id, product]));
+        const categoryIds = Array.from(new Set(products.map((product) => product.categoryId)));
+        const campaigns = products.length ? await loadActiveCampaigns(productIds, categoryIds, now) : [];
+
+        // Stock is checked against the total quantity per product, so the same
+        // product split across several lines can't exceed what's available.
+        const requestedQuantity = new Map<string, number>();
+        for (const item of items) {
+            if (item.productId) {
+                requestedQuantity.set(item.productId, (requestedQuantity.get(item.productId) || 0) + (item.quantity || 1));
+            }
+        }
+
         const preparedItems: PreparedOrderItem[] = [];
 
         for (const item of items) {
             const quantity = item.quantity || 1;
 
             if (item.productId) {
-                const product = await prisma.product.findUnique({
-                    where: { id: item.productId },
-                    select: {
-                        id: true,
-                        name: true,
-                        price: true,
-                        salePrice: true,
-                    },
-                });
+                const product = productById.get(item.productId);
 
                 if (!product) {
                     throw new AppError(404, "One or more ordered products were not found");
                 }
 
-                const unitPrice = Number(product.salePrice ?? product.price);
+                if (!context.isAdmin) {
+                    assertOrderableByCustomer(product, requestedQuantity.get(product.id) || quantity);
+                }
+
+                // Client-sent unitPrice is ignored for catalog products.
+                const unitPrice = calculateUnitPrice(product, campaigns, now);
 
                 preparedItems.push({
                     productId: product.id,
                     productName: product.name,
                     unitPrice,
                     quantity,
-                    subtotal: unitPrice * quantity,
+                    subtotal: roundMoney(unitPrice * quantity),
                 });
 
                 continue;
+            }
+
+            if (!context.isAdmin) {
+                throw new AppError(400, "Each order item must reference a product");
             }
 
             const unitPrice = Number(item.unitPrice);
@@ -88,7 +232,7 @@ const prepareOrderItems = async (items: OrderItemInput[]): Promise<PreparedOrder
                 productName: item.productName,
                 unitPrice,
                 quantity,
-                subtotal: unitPrice * quantity,
+                subtotal: roundMoney(unitPrice * quantity),
             });
         }
 
@@ -98,12 +242,12 @@ const prepareOrderItems = async (items: OrderItemInput[]): Promise<PreparedOrder
     }
 };
 
-const calculateEstimatedTotal = (items: PreparedOrderItem[]) => items.reduce((total, item) => total + item.subtotal, 0);
+const calculateEstimatedTotal = (items: PreparedOrderItem[]) => roundMoney(items.reduce((total, item) => total + item.subtotal, 0));
 
-const createOrder = async (payload: CreateOrderPayload) => {
+const createOrder = async (payload: CreateOrderPayload, context: OrderContext = { isAdmin: false }) => {
     try {
         const orderNumber = await getUniqueOrderNumber();
-        const items = await prepareOrderItems(payload.items);
+        const items = await prepareOrderItems(payload.items, context);
         const estimatedTotal = calculateEstimatedTotal(items);
 
         const order = await prisma.orderRequest.create({
@@ -202,7 +346,8 @@ const updateOrder = async (id: string, payload: UpdateOrderPayload) => {
 
         const preparedItems = typeof payload.items === "undefined"
             ? undefined
-            : await prepareOrderItems(payload.items);
+            // updateOrder is an admin-only route.
+            : await prepareOrderItems(payload.items, { isAdmin: true });
         const estimatedTotal = preparedItems
             ? calculateEstimatedTotal(preparedItems)
             : payload.estimatedTotal;

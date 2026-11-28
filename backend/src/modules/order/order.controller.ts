@@ -4,6 +4,7 @@ import { AppError } from "../../utility/AppError";
 import { responseMessages } from "../../utility/responseMessages";
 import sendResponse from "../../utility/sendResponse";
 import { writeAuditLog } from "../../utility/auditLog";
+import { isAdminRequest, type AuthenticatedRequest } from "../../middleware/auth";
 import { OrderService } from "./order.service";
 import {
     parseCreateOrderPayload,
@@ -14,8 +15,10 @@ import {
 
 const getParamValue = (value: unknown) => typeof value === "string" ? value : undefined;
 
-const createOrder = asyncHandler(async (req: Request, res: Response) => {
-    const order = await OrderService.createOrder(parseCreateOrderPayload(req.body));
+const createOrder = asyncHandler(async (req: AuthenticatedRequest, res: Response) => {
+    const order = await OrderService.createOrder(parseCreateOrderPayload(req.body), {
+        isAdmin: isAdminRequest(req),
+    });
     await writeAuditLog({
         req,
         action: "CREATE",
