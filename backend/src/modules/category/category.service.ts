@@ -1,6 +1,7 @@
 import { prisma } from "../../lib/prisma";
 import { AppError } from "../../utility/AppError";
 import slugify from "../../utility/slugify";
+import { nextSlugSource, recordSlugChange, resolveSlugRedirect } from "../../utility/slugRedirect";
 import { buildPagination, buildPaginationMeta } from "../../utility/pagination";
 import { responseMessages } from "../../utility/responseMessages";
 import type {
@@ -268,8 +269,14 @@ const getCategoryById = async (id: string) => {
 
 const getCategoryBySlug = async (slug: string) => {
     try {
+        // An old slug (before an admin changed it) resolves to the category's
+        // current record; the storefront 301s when slug !== requested.
+        const redirectedId = await prisma.category.count({ where: { slug } })
+            ? undefined
+            : await resolveSlugRedirect("CATEGORY", slug);
+
         const category = await prisma.category.findUnique({
-            where: { slug },
+            where: redirectedId ? { id: redirectedId } : { slug },
             include: {
                 parent: categoryInclude.parent,
                 children: {
@@ -347,10 +354,12 @@ const updateCategory = async (id: string, payload: UpdateCategoryPayload) => {
         }
 
         const nextName = payload.name?.trim();
-        const nextSlugSource = payload.slug?.trim() || nextName || existingCategory.slug;
-        const slug = await generateUniqueSlug(nextSlugSource, id);
+        const slug = await generateUniqueSlug(nextSlugSource(payload.slug, existingCategory.slug), id);
 
-        const category = await prisma.category.update({
+        const category = await prisma.$transaction(async (tx) => {
+            await recordSlugChange(tx, "CATEGORY", id, existingCategory.slug, slug);
+
+            return tx.category.update({
             where: { id },
             data: {
                 ...(nextName ? { name: nextName } : {}),
@@ -364,6 +373,7 @@ const updateCategory = async (id: string, payload: UpdateCategoryPayload) => {
                 ...(typeof payload.metaDescription !== "undefined" ? { metaDescription: payload.metaDescription?.trim() || null } : {}),
             },
             include: categoryInclude,
+            });
         });
 
         return mapCategory(category);

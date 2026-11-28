@@ -223,11 +223,10 @@ export const buildProductWhereClause = (filters: ProductListFilters) => {
         };
     }
 
-    if (typeof filters.minPrice !== "undefined" || typeof filters.maxPrice !== "undefined") {
-        where.price = {
-            ...(typeof filters.minPrice !== "undefined" ? { gte: filters.minPrice } : {}),
-            ...(typeof filters.maxPrice !== "undefined" ? { lte: filters.maxPrice } : {}),
-        };
+    // Safe SQL prefilter only; the exact min/max on finalPrice is applied in
+    // rankByEffectivePrice (product.pricing.ts).
+    if (typeof filters.minPrice !== "undefined") {
+        where.price = { gte: filters.minPrice };
     }
 
     if (filters.search?.trim()) {

@@ -6,7 +6,7 @@ import {
     productInclude,
     toPublicProduct,
 } from "../product/product.validation";
-import { attachFinalPrices } from "../product/product.pricing";
+import { attachFinalPrices, needsEffectivePriceQuery, orderByIds, rankByEffectivePrice } from "../product/product.pricing";
 import slugify from "../../utility/slugify";
 import type {
     SearchFilterOptions,
@@ -80,11 +80,12 @@ const buildSearchFilterWhereClause = async (filters: SearchFilterQuery): Promise
             };
         }
 
-        if (typeof filters.minPrice !== "undefined" || typeof filters.maxPrice !== "undefined") {
-            where.price = {
-                ...(typeof filters.minPrice !== "undefined" ? { gte: filters.minPrice } : {}),
-                ...(typeof filters.maxPrice !== "undefined" ? { lte: filters.maxPrice } : {}),
-            };
+        // Only a safe SQL prefilter (finalPrice ≤ price, so price ≥ minPrice
+        // is necessary). The exact min/max check on finalPrice happens in
+        // rankByEffectivePrice; an SQL `price <= max` would wrongly drop a
+        // 1000 product that costs 800 after discount.
+        if (typeof filters.minPrice !== "undefined") {
+            where.price = { gte: filters.minPrice };
         }
 
         if (filters.hasDiscount) {
@@ -141,63 +142,40 @@ const buildSearchFilterWhereClause = async (filters: SearchFilterQuery): Promise
     }
 };
 
-const getProductOrderBy = (sortBy: SearchFilterQuery["sortBy"]): Prisma.ProductOrderByWithRelationInput[] => {
-    if (sortBy === "discount") {
-        return [
-            { discountValue: "desc" },
-            { salePrice: "asc" },
-            { createdAt: "desc" },
-        ];
-    }
+// "discount" and price sorts never reach here: they go through
+// searchProductsByEffectivePrice so they use finalPrice.
+const getProductOrderBy = (sortBy: SearchFilterQuery["sortBy"]): Prisma.ProductOrderByWithRelationInput[] => (
+    buildProductOrderBy(sortBy === "discount" ? undefined : sortBy)
+);
 
-    return buildProductOrderBy(sortBy);
-};
-
-// "Biggest discount first" depends on the *effective* discount (sale price,
-// dated product discount, category/product campaigns), which SQL can't sort
-// on directly. Rank the lightweight pricing rows of all matches in memory
-// (a gift-shop catalog is small), then load full details for one page only.
-const searchProductsByDiscount = async (
+// Price range and price/discount sorting use finalPrice (see
+// rankByEffectivePrice), then full details are loaded for one page only.
+const searchProductsByEffectivePrice = async (
     where: Prisma.ProductWhereInput,
+    filters: SearchFilterQuery,
     page: number,
     limit: number,
     skip: number,
 ): Promise<SearchFilterResult> => {
-    const pricingRows = await prisma.product.findMany({
-        where,
-        select: {
-            id: true,
-            categoryId: true,
-            price: true,
-            salePrice: true,
-            discountType: true,
-            discountValue: true,
-            discountStartAt: true,
-            discountEndAt: true,
-            createdAt: true,
-        },
+    const { pageIds, total } = await rankByEffectivePrice(where, {
+        ...(typeof filters.minPrice !== "undefined" ? { minPrice: filters.minPrice } : {}),
+        ...(typeof filters.maxPrice !== "undefined" ? { maxPrice: filters.maxPrice } : {}),
+        ...(filters.sortBy ? { sortBy: filters.sortBy } : {}),
+        skip,
+        limit,
     });
-
-    const ranked = (await attachFinalPrices(pricingRows))
-        .sort((a, b) => b.discountPercent - a.discountPercent || b.createdAt.getTime() - a.createdAt.getTime());
-    const pageIds = ranked.slice(skip, skip + limit).map((row) => row.id);
 
     const products = pageIds.length
         ? await prisma.product.findMany({ where: { id: { in: pageIds } }, include: productInclude })
         : [];
-    const byId = new Map(products.map((product) => [product.id, product]));
-    const ordered = pageIds.flatMap((id) => {
-        const product = byId.get(id);
-        return product ? [toPublicProduct(mapProduct(product))] : [];
-    });
 
     return {
-        items: await attachFinalPrices(ordered),
+        items: await attachFinalPrices(orderByIds(pageIds, products).map((product) => toPublicProduct(mapProduct(product)))),
         meta: {
-            total: ranked.length,
+            total,
             page,
             limit,
-            totalPage: Math.ceil(ranked.length / limit),
+            totalPage: Math.ceil(total / limit),
         },
     };
 };
@@ -207,8 +185,8 @@ const searchProducts = async (filters: SearchFilterQuery = {}): Promise<SearchFi
         const where = await buildSearchFilterWhereClause(filters);
         const { page, limit, skip } = buildSearchPagination(filters);
 
-        if (filters.sortBy === "discount") {
-            return searchProductsByDiscount(where, page, limit, skip);
+        if (needsEffectivePriceQuery(filters)) {
+            return searchProductsByEffectivePrice(where, filters, page, limit, skip);
         }
 
         const [products, total] = await Promise.all([

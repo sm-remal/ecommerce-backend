@@ -5,6 +5,7 @@ import config from "../../config";
 import { prisma } from "../../lib/prisma";
 import { AppError } from "../../utility/AppError";
 import { isEmailConfigured, sendEmailSafely } from "../../utility/sendEmail";
+import { loginThrottle } from "../../middleware/security";
 import type {
     AuthResponse,
     AuthTokens,
@@ -198,14 +199,20 @@ const login = async (payload: LoginPayload): Promise<AuthResponse> => {
             throw new AppError(400, "Password is required");
         }
 
+        // Checked before bcrypt: a locked account doesn't even get a guess.
+        await loginThrottle.assertNotLocked(email);
+
         const user = await prisma.user.findUnique({ where: { email } });
 
         // Always run one bcrypt compare, even for unknown emails, so response
         // time doesn't reveal which emails are registered.
         const isPasswordValid = await bcrypt.compare(payload.password, user?.password ?? await getDummyPasswordHash());
         if (!user || !isPasswordValid) {
+            await loginThrottle.recordFailure(email);
             throw new AppError(401, "Invalid email or password");
         }
+
+        await loginThrottle.reset(email);
 
         // Only after the password is proven: otherwise "Account is not active"
         // would confirm to anyone that the email exists.
@@ -359,6 +366,9 @@ const resetPassword = async (payload: ResetPasswordPayload) => {
                 data: { usedAt: new Date() },
             }),
         ]);
+
+        // The owner proved control of the inbox; let them log in right away.
+        await loginThrottle.reset(resetToken.user.email);
 
         return { message: "Password reset successfully" };
     } catch (error) {

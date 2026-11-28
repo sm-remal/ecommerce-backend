@@ -1,6 +1,8 @@
 import { Prisma } from "../../generated/prisma/client";
 import { prisma } from "../../lib/prisma";
 import { AppError } from "../../utility/AppError";
+import { needsEffectivePriceQuery, orderByIds, rankByEffectivePrice } from "./product.pricing";
+import { nextSlugSource, recordSlugChange, resolveSlugRedirect } from "../../utility/slugRedirect";
 import {
     assertProductPricingRules,
     buildPagination,
@@ -139,6 +141,25 @@ const getProducts = async (filters: ProductListFilters = {}): Promise<ProductLis
         const where = buildProductWhereClause(filters);
         const { page, limit, skip } = buildPagination(filters);
 
+        // Price range / price sorting use the discounted price customers pay.
+        if (needsEffectivePriceQuery(filters)) {
+            const { pageIds, total } = await rankByEffectivePrice(where, {
+                ...(typeof filters.minPrice !== "undefined" ? { minPrice: filters.minPrice } : {}),
+                ...(typeof filters.maxPrice !== "undefined" ? { maxPrice: filters.maxPrice } : {}),
+                ...(filters.sortBy ? { sortBy: filters.sortBy } : {}),
+                skip,
+                limit,
+            });
+            const products = pageIds.length
+                ? await prisma.product.findMany({ where: { id: { in: pageIds } }, include: productInclude })
+                : [];
+
+            return {
+                items: orderByIds(pageIds, products).map((product) => mapProduct(product)),
+                meta: { total, page, limit, totalPage: Math.ceil(total / limit) },
+            };
+        }
+
         const [products, total] = await Promise.all([
             prisma.product.findMany({
                 where,
@@ -179,11 +200,18 @@ const getProductBySlug = async (slug: string) => {
             include: productInclude,
         });
 
-        if (!product) {
-            throw new AppError(404, responseMessages.common.notFound);
+        if (product) {
+            return mapProduct(product);
         }
 
-        return mapProduct(product);
+        // Old slug from before a rename: return the product under its current
+        // slug; the storefront sees slug !== requested and issues a 301.
+        const redirectedId = await resolveSlugRedirect("PRODUCT", slug);
+        if (redirectedId) {
+            return getProductWithRelations(redirectedId);
+        }
+
+        throw new AppError(404, responseMessages.common.notFound);
     } catch (error) {
         throw error;
     }
@@ -233,8 +261,7 @@ const updateProduct = async (id: string, payload: UpdateProductPayload, userId?:
         }
 
         const nextName = payload.name?.trim();
-        const nextSlugSource = payload.slug?.trim() || nextName || existingProduct.slug;
-        const slug = await generateUniqueProductSlug(nextSlugSource, id);
+        const slug = await generateUniqueProductSlug(nextSlugSource(payload.slug, existingProduct.slug), id);
         const stock = typeof payload.stock !== "undefined" ? Number(payload.stock) : existingProduct.stock;
         const lowStockThreshold = typeof payload.lowStockThreshold !== "undefined"
             ? Number(payload.lowStockThreshold)
@@ -251,6 +278,8 @@ const updateProduct = async (id: string, payload: UpdateProductPayload, userId?:
         }
 
         const product = await prisma.$transaction(async (tx) => {
+            await recordSlugChange(tx, "PRODUCT", id, existingProduct.slug, slug);
+
             await tx.product.update({
                 where: { id },
                 data: {
@@ -422,13 +451,12 @@ const getRelatedProducts = async (id: string, limit = 8) => {
     return [...sameCategory, ...sharedTags].map((item) => mapProduct(item));
 };
 
-// Atomic increment. Note: Prisma's @updatedAt also bumps updatedAt here.
+// Atomic increment via raw SQL on purpose: prisma.product.update() would also
+// set updatedAt (@updatedAt), so every page view would look like a content
+// edit (sitemap lastmod, "recently updated" sorting). The column has no
+// ON UPDATE clause, so MySQL leaves updatedAt untouched here.
 const incrementViewCount = async (id: string) => {
-    await prisma.product.update({
-        where: { id },
-        data: { viewCount: { increment: 1 } },
-        select: { id: true },
-    });
+    await prisma.$executeRaw`UPDATE products SET viewCount = viewCount + 1 WHERE id = ${id}`;
 };
 
 export const ProductService = {

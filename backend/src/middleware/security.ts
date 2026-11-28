@@ -208,7 +208,77 @@ const incrementRedisRateLimit = async (key: string, windowMs: number) => {
     }
 };
 
-export const securityHeaders: RequestHandler = (req, res, next) => {
+// ---------------------------------------------------------------------------
+// Failure counters (per-account login lockout). Same store as the limiter:
+// Redis when available, otherwise process memory.
+// ---------------------------------------------------------------------------
+
+const readCounter = async (key: string) => {
+    const client = await getRedisClient();
+    if (client) {
+        try {
+            const [value, ttl] = await withTimeout(Promise.all([client.get(key), client.pTTL(key)]), redisCommandTimeoutMs);
+            return { count: Number(value || 0), resetAt: Date.now() + Math.max(ttl, 0) };
+        } catch (error) {
+            console.error("Redis counter read failed, using in-memory fallback", error);
+        }
+    }
+
+    const record = rateLimitStore.get(key);
+    return record && record.resetAt > Date.now() ? record : { count: 0, resetAt: Date.now() };
+};
+
+const incrementCounter = async (key: string, windowMs: number) => {
+    const redisRecord = await incrementRedisRateLimit(key, windowMs);
+    if (redisRecord) {
+        return redisRecord;
+    }
+
+    const now = Date.now();
+    const current = rateLimitStore.get(key);
+    const record = current && current.resetAt > now ? current : { count: 0, resetAt: now + windowMs };
+    record.count += 1;
+    rateLimitStore.set(key, record);
+    return record;
+};
+
+const resetCounter = async (key: string) => {
+    rateLimitStore.delete(key);
+    const client = await getRedisClient();
+    if (client) {
+        try {
+            await withTimeout(client.del(key), redisCommandTimeoutMs);
+        } catch (error) {
+            console.error("Redis counter reset failed", error);
+        }
+    }
+};
+
+const loginFailureLimit = 5;
+const loginLockWindowMs = 15 * 60 * 1000;
+const loginFailureKey = (email: string) => `login-fail:${email.trim().toLowerCase()}`;
+
+// Per-account brute-force guard, on top of the per-IP auth limiter: an
+// attacker rotating IPs still gets only 5 guesses per account per 15 min.
+// Keyed by email whether or not the account exists, so the lock itself never
+// reveals which emails are registered.
+export const loginThrottle = {
+    async assertNotLocked(email: string) {
+        const record = await readCounter(loginFailureKey(email));
+        if (record.count >= loginFailureLimit) {
+            const minutes = Math.max(1, Math.ceil((record.resetAt - Date.now()) / 60_000));
+            throw new AppError(429, `Too many failed login attempts. Try again in ${minutes} minute(s) or reset your password.`);
+        }
+    },
+    async recordFailure(email: string) {
+        await incrementCounter(loginFailureKey(email), loginLockWindowMs);
+    },
+    async reset(email: string) {
+        await resetCounter(loginFailureKey(email));
+    },
+};
+
+export const securityHeaders: RequestHandler =(req, res, next) => {
     const nonce = crypto.randomBytes(16).toString("base64");
     res.locals.cspNonce = nonce;
 

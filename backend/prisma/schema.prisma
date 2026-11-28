@@ -654,6 +654,32 @@ model ActivityLog {
 }
 
 // ============================================================================
+// SLUG REDIRECTS (SEO: old URLs keep working after a slug change)
+// ============================================================================
+
+enum SlugEntity {
+  PRODUCT
+  CATEGORY
+  BRAND
+  TAG
+}
+
+// When an admin changes a slug, the old one is kept here so links shared on
+// Facebook/WhatsApp and Google's index still resolve; the storefront then
+// issues a 301 to the current slug.
+model SlugRedirect {
+  id         String     @id @default(cuid())
+  entityType SlugEntity
+  oldSlug    String     @db.VarChar(191)
+  targetId   String
+  createdAt  DateTime   @default(now())
+
+  @@unique([entityType, oldSlug])
+  @@index([entityType, targetId])
+  @@map("slug_redirects")
+}
+
+// ============================================================================
 // VISITOR TRACKING (dashboard "Today's / Monthly Visitors")
 // ============================================================================
 

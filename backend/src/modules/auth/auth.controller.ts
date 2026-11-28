@@ -36,18 +36,28 @@ const accessTokenCookieOptions: CookieOptions = {
     maxAge: durationToMs(config.jwt_access_expires_in, 30 * 60 * 1000),
 };
 
+// The 7-day refresh token is only needed by /auth/refresh-token and
+// /auth/logout, so the browser only sends it there instead of on every API
+// call (less exposure in logs, proxies and any future bug that echoes cookies).
+const refreshTokenCookiePath = "/api/v1/auth";
+
 const refreshTokenCookieOptions: CookieOptions = {
     ...cookieBaseOptions,
+    path: refreshTokenCookiePath,
     maxAge: durationToMs(config.jwt_refresh_expires_in, 7 * 24 * 60 * 60 * 1000),
 };
 
 const setAuthCookies = (res: Response, tokens: Pick<AuthResponse, "accessToken" | "refreshToken">) => {
     res.cookie(accessTokenCookieName, tokens.accessToken, accessTokenCookieOptions);
     res.cookie(refreshTokenCookieName, tokens.refreshToken, refreshTokenCookieOptions);
+    // Remove the refresh cookie older versions set on path "/", so browsers
+    // don't keep sending a stale copy alongside the new one.
+    res.clearCookie(refreshTokenCookieName, cookieBaseOptions);
 };
 
 const clearAuthCookies = (res: Response) => {
     res.clearCookie(accessTokenCookieName, cookieBaseOptions);
+    res.clearCookie(refreshTokenCookieName, { ...cookieBaseOptions, path: refreshTokenCookiePath });
     res.clearCookie(refreshTokenCookieName, cookieBaseOptions);
 };
 

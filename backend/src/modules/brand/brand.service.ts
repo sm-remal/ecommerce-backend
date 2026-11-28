@@ -1,5 +1,6 @@
 import { prisma } from "../../lib/prisma";
 import { AppError } from "../../utility/AppError";
+import { nextSlugSource, recordSlugChange, resolveSlugRedirect } from "../../utility/slugRedirect";
 import { buildPagination, buildPaginationMeta } from "../../utility/pagination";
 import {
     buildBrandWhereClause,
@@ -79,7 +80,10 @@ const getBrandBySlug = async (slug: string) => {
     try {
         const brand = await prisma.brand.findUnique({
             where: { slug },
-        });
+        }) ?? await resolveSlugRedirect("BRAND", slug).then((redirectedId) => (
+            // Old slug: return the brand under its current slug (storefront 301s).
+            redirectedId ? prisma.brand.findUnique({ where: { id: redirectedId } }) : null
+        ));
 
         if (!brand) {
             throw new AppError(404, responseMessages.common.notFound);
@@ -108,18 +112,21 @@ const updateBrand = async (id: string, payload: UpdateBrandPayload) => {
         }
 
         const nextName = payload.name?.trim();
-        const nextSlugSource = payload.slug?.trim() || nextName || existingBrand.slug;
-        const slug = await generateUniqueBrandSlug(nextSlugSource, id);
+        const slug = await generateUniqueBrandSlug(nextSlugSource(payload.slug, existingBrand.slug), id);
 
-        const brand = await prisma.brand.update({
-            where: { id },
-            data: {
-                ...(nextName ? { name: nextName } : {}),
-                slug,
-                ...(typeof payload.logo !== "undefined" ? { logo: payload.logo?.trim() || null } : {}),
-                ...(typeof payload.description !== "undefined" ? { description: payload.description?.trim() || null } : {}),
-                ...(typeof payload.status !== "undefined" ? { status: payload.status } : {}),
-            },
+        const brand = await prisma.$transaction(async (tx) => {
+            await recordSlugChange(tx, "BRAND", id, existingBrand.slug, slug);
+
+            return tx.brand.update({
+                where: { id },
+                data: {
+                    ...(nextName ? { name: nextName } : {}),
+                    slug,
+                    ...(typeof payload.logo !== "undefined" ? { logo: payload.logo?.trim() || null } : {}),
+                    ...(typeof payload.description !== "undefined" ? { description: payload.description?.trim() || null } : {}),
+                    ...(typeof payload.status !== "undefined" ? { status: payload.status } : {}),
+                },
+            });
         });
 
         return mapBrand(brand);

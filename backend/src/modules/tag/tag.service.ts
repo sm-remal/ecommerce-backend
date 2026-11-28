@@ -1,5 +1,6 @@
 import { prisma } from "../../lib/prisma";
 import { AppError } from "../../utility/AppError";
+import { recordSlugChange, resolveSlugRedirect } from "../../utility/slugRedirect";
 import { buildPagination, buildPaginationMeta } from "../../utility/pagination";
 import {
     buildTagWhereClause,
@@ -79,7 +80,10 @@ const getTagBySlug = async (slug: string) => {
     try {
         const tag = await prisma.tag.findUnique({
             where: { slug },
-        });
+        }) ?? await resolveSlugRedirect("TAG", slug).then((redirectedId) => (
+            // Old slug: return the tag under its current slug (storefront 301s).
+            redirectedId ? prisma.tag.findUnique({ where: { id: redirectedId } }) : null
+        ));
 
         if (!tag) {
             throw new AppError(404, responseMessages.common.notFound);
@@ -112,15 +116,23 @@ const updateTag = async (id: string, payload: UpdateTagPayload) => {
             await ensureTagNameIsUnique(nextName, id);
         }
 
+        // Unlike products/categories/brands, a tag's slug follows its name:
+        // product tags are matched by slugify(name) (syncProductTags), so a
+        // renamed tag with a stale slug would be duplicated on the next product
+        // save. The old slug is kept as a redirect instead.
         const nextSlugSource = payload.slug?.trim() || nextName || existingTag.slug;
         const slug = await generateUniqueTagSlug(nextSlugSource, id);
 
-        const tag = await prisma.tag.update({
-            where: { id },
-            data: {
-                ...(nextName ? { name: nextName } : {}),
-                slug,
-            },
+        const tag = await prisma.$transaction(async (tx) => {
+            await recordSlugChange(tx, "TAG", id, existingTag.slug, slug);
+
+            return tx.tag.update({
+                where: { id },
+                data: {
+                    ...(nextName ? { name: nextName } : {}),
+                    slug,
+                },
+            });
         });
 
         return mapTag(tag);

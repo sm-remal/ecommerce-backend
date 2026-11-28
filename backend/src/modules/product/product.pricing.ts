@@ -120,6 +120,75 @@ export type PriceInfo = {
     discountPercent: number;
 };
 
+export type EffectivePriceQuery = {
+    minPrice?: number;
+    maxPrice?: number;
+    sortBy?: string;
+    skip: number;
+    limit: number;
+};
+
+const priceSorts = new Set(["discount", "price_low", "price_high"]);
+
+// Price filters and price/discount sorts must use the price the customer
+// actually pays (finalPrice), which SQL can't compute (dated discounts,
+// category campaigns). Callers prefilter in SQL with `price >= minPrice`
+// (finalPrice ≤ price, so that's safe), and this ranks the remaining
+// lightweight rows in memory and returns one page of ids.
+export const needsEffectivePriceQuery = (query: Pick<EffectivePriceQuery, "minPrice" | "maxPrice" | "sortBy">) => (
+    typeof query.minPrice !== "undefined"
+    || typeof query.maxPrice !== "undefined"
+    || (typeof query.sortBy !== "undefined" && priceSorts.has(query.sortBy))
+);
+
+export const rankByEffectivePrice = async (where: object, query: EffectivePriceQuery) => {
+    const rows = await prisma.product.findMany({
+        where,
+        select: {
+            id: true,
+            name: true,
+            categoryId: true,
+            price: true,
+            salePrice: true,
+            discountType: true,
+            discountValue: true,
+            discountStartAt: true,
+            discountEndAt: true,
+            createdAt: true,
+        },
+    });
+
+    const priced = (await attachFinalPrices(rows)).filter((row) => (
+        (typeof query.minPrice === "undefined" || row.finalPrice >= query.minPrice)
+        && (typeof query.maxPrice === "undefined" || row.finalPrice <= query.maxPrice)
+    ));
+
+    const byNewest = (a: { createdAt: Date }, b: { createdAt: Date }) => b.createdAt.getTime() - a.createdAt.getTime();
+    const comparators: Record<string, (a: typeof priced[number], b: typeof priced[number]) => number> = {
+        discount: (a, b) => b.discountPercent - a.discountPercent || byNewest(a, b),
+        price_low: (a, b) => a.finalPrice - b.finalPrice || byNewest(a, b),
+        price_high: (a, b) => b.finalPrice - a.finalPrice || byNewest(a, b),
+        oldest: (a, b) => -byNewest(a, b),
+        name_asc: (a, b) => a.name.localeCompare(b.name),
+        name_desc: (a, b) => b.name.localeCompare(a.name),
+    };
+    priced.sort(comparators[query.sortBy ?? ""] ?? byNewest);
+
+    return {
+        total: priced.length,
+        pageIds: priced.slice(query.skip, query.skip + query.limit).map((row) => row.id),
+    };
+};
+
+// Load full rows for a page of ids, preserving the ranked order.
+export const orderByIds = <T extends { id: string }>(ids: string[], rows: T[]) => {
+    const byId = new Map(rows.map((row) => [row.id, row]));
+    return ids.flatMap((id) => {
+        const row = byId.get(id);
+        return row ? [row] : [];
+    });
+};
+
 export const attachFinalPrice = async <T extends PricedProductInput>(product: T): Promise<T & PriceInfo> => {
     const [priced] = await attachFinalPrices([product]);
     return priced!;
