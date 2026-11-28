@@ -1,3 +1,4 @@
+import crypto from "node:crypto";
 import { prisma } from "../../lib/prisma";
 import { calculateUnitPrice, loadActiveCampaigns, roundMoney } from "../product/product.pricing";
 import { AppError } from "../../utility/AppError";
@@ -25,25 +26,18 @@ type PreparedOrderItem = {
     subtotal: number;
 };
 
-const generateOrderNumber = () => `PGS-${Date.now()}-${Math.floor(Math.random() * 9000 + 1000)}`;
+// PGS-<ms timestamp>-<6 random hex>. A check-then-insert can still race, so
+// uniqueness is enforced by the DB: createOrder retries on a P2002 collision.
+const generateOrderNumber = () => `PGS-${Date.now()}-${crypto.randomBytes(3).toString("hex").toUpperCase()}`;
 
-const getUniqueOrderNumber = async () => {
-    try {
-        while (true) {
-            const orderNumber = generateOrderNumber();
-            const existingOrder = await prisma.orderRequest.findUnique({
-                where: { orderNumber },
-                select: { id: true },
-            });
+const isOrderNumberCollision = (error: unknown) => (
+    typeof error === "object"
+    && error !== null
+    && (error as { code?: unknown }).code === "P2002"
+    && JSON.stringify((error as { meta?: unknown }).meta ?? "").includes("orderNumber")
+);
 
-            if (!existingOrder) {
-                return orderNumber;
-            }
-        }
-    } catch (error) {
-        throw error;
-    }
-};
+const maxOrderNumberAttempts = 3;
 
 type OrderContext = {
     // Admins may add manual (non-catalog) lines with their own price, may
@@ -66,7 +60,7 @@ const allowedStatusTransitions: Record<OrderStatus, OrderStatus[]> = {
     CANCELLED: ["PENDING"],
 };
 
-const assertStatusTransition = (from: OrderStatus, to: OrderStatus) => {
+export const assertStatusTransition = (from: OrderStatus, to: OrderStatus) => {
     if (from === to) {
         return;
     }
@@ -202,11 +196,10 @@ const calculateEstimatedTotal = (items: PreparedOrderItem[]) => roundMoney(items
 
 const createOrder = async (payload: CreateOrderPayload, context: OrderContext = { isAdmin: false }) => {
     try {
-        const orderNumber = await getUniqueOrderNumber();
         const items = await prepareOrderItems(payload.items, context);
         const estimatedTotal = calculateEstimatedTotal(items);
 
-        const order = await prisma.orderRequest.create({
+        const createWithOrderNumber = (orderNumber: string) => prisma.orderRequest.create({
             data: {
                 orderNumber,
                 customerName: payload.customerName.trim(),
@@ -229,7 +222,15 @@ const createOrder = async (payload: CreateOrderPayload, context: OrderContext = 
             include: orderInclude,
         });
 
-        return mapOrder(order);
+        for (let attempt = 1; ; attempt += 1) {
+            try {
+                return mapOrder(await createWithOrderNumber(generateOrderNumber()));
+            } catch (error) {
+                if (!isOrderNumberCollision(error) || attempt >= maxOrderNumberAttempts) {
+                    throw error;
+                }
+            }
+        }
     } catch (error) {
         throw error;
     }

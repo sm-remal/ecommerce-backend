@@ -113,7 +113,12 @@ const adjustInventory = asyncHandler(async (req: AuthenticatedRequest, res: Resp
 
 const getInventoryLogs = asyncHandler(async (req: Request, res: Response) => {
     const productId = getQueryValue(req.query.productId);
-    const logs = await InventoryService.getInventoryLogs(productId);
+    const page = Number(getQueryValue(req.query.page));
+    const limit = Number(getQueryValue(req.query.limit));
+    const logs = await InventoryService.getInventoryLogs(productId, {
+        ...(Number.isFinite(page) ? { page } : {}),
+        ...(Number.isFinite(limit) ? { limit } : {}),
+    });
 
     sendResponse(res, 200, {
         success: true,

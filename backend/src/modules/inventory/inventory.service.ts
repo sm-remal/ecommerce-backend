@@ -268,19 +268,28 @@ const adjustInventory = async (productId: string, payload: AdjustInventoryPayloa
     }
 };
 
-const getInventoryLogs = async (productId?: string) => {
+// Paginated: the old version silently returned only the newest 100 entries
+// and reported total = 100, hiding the rest of a product's history.
+const getInventoryLogs = async (productId?: string, paging: { page?: number; limit?: number } = {}) => {
     try {
-        const logs = await prisma.inventoryLog.findMany({
-            where: productId ? { productId } : {},
-            orderBy: [
-                { createdAt: "desc" },
-            ],
-            take: 100,
-        });
+        const where = productId ? { productId } : {};
+        const { page, limit, skip } = buildPagination(paging);
+        const [logs, total] = await Promise.all([
+            prisma.inventoryLog.findMany({
+                where,
+                orderBy: [
+                    { createdAt: "desc" },
+                ],
+                skip,
+                take: limit,
+            }),
+            prisma.inventoryLog.count({ where }),
+        ]);
 
         return {
             items: logs.map((log) => mapInventoryLog(log)),
-            total: logs.length,
+            total,
+            meta: buildPaginationMeta(total, page, limit),
         };
     } catch (error) {
         throw error;

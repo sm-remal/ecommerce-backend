@@ -38,6 +38,11 @@ export type CatalogSummary = ProductSummary & {
     logo?: string | null;
 };
 
+export type ProductSpecification = {
+    label: string;
+    value: string;
+};
+
 export type ProductItem = {
     id: string;
     name: string;
@@ -45,6 +50,7 @@ export type ProductItem = {
     sku: string;
     description: string | null;
     shortDescription: string | null;
+    specifications: ProductSpecification[];
     categoryId: string;
     brandId: string | null;
     price: number;
@@ -107,6 +113,7 @@ export type CreateProductPayload = {
     sku: string;
     description?: string;
     shortDescription?: string;
+    specifications?: ProductSpecification[] | null;
     categoryId: string;
     brandId?: string | null;
     price: number;

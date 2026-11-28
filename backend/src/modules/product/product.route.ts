@@ -10,6 +10,7 @@ const router = Router();
 // token (optional) unlocks drafts, archived items and cost price.
 router.get("/", optionalAuth, ProductController.getProducts);
 router.get("/slug/:slug", optionalAuth, ProductController.getProductBySlug);
+router.get("/:id/related", ProductController.getRelatedProducts);
 router.get("/:id", optionalAuth, ProductController.getProductById);
 router.post("/", authMiddleware, requireAdmin, validateRequest({ body: (body) => validateProductPayload(body as Parameters<typeof validateProductPayload>[0]) }), ProductController.createProduct);
 router.patch("/:id", authMiddleware, requireAdmin, validateRequest({ body: (body) => validateProductPayload(body as Parameters<typeof validateProductPayload>[0], true) }), ProductController.updateProduct);

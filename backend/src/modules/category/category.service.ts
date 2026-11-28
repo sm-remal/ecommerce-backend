@@ -212,9 +212,23 @@ const getCategories = async (filters: CategoryListFilters = {}): Promise<Categor
 
         const items = categories.map((category) => mapCategory(category));
 
+        // The tree is built from *all* matching categories, not just this page:
+        // otherwise a child whose parent sits on another page shows up as a
+        // root. A gift-shop category list is small, so one extra query is fine.
+        const treeSource = filters.flat
+            ? items
+            : (await prisma.category.findMany({
+                where,
+                orderBy: [
+                    { sortOrder: "asc" },
+                    { name: "asc" },
+                ],
+                include: categoryInclude,
+            })).map((category) => mapCategory(category));
+
         return {
             items,
-            tree: filters.flat ? items : buildCategoryTree(items),
+            tree: filters.flat ? items : buildCategoryTree(treeSource),
             total,
             meta: buildPaginationMeta(total, page, limit),
         };

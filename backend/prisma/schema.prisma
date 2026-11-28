@@ -295,6 +295,9 @@ model Product {
   sku              String  @unique
   description      String? @db.Text
   shortDescription String?
+  // Ordered key/value rows for the "Specification" tab, e.g.
+  // [{ "label": "Material", "value": "Ceramic" }, { "label": "Size", "value": "11oz" }]
+  specifications   Json?
 
   categoryId String
   category   Category @relation(fields: [categoryId], references: [id], onDelete: Restrict)

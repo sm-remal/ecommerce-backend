@@ -13,10 +13,11 @@ const ensureWishlistProductExists = async (productId: string) => {
     try {
         const product = await prisma.product.findUnique({
             where: { id: productId },
-            select: { id: true },
+            select: { id: true, status: true },
         });
 
-        if (!product) {
+        // Only storefront products can be saved; drafts must stay invisible.
+        if (!product || product.status !== "PUBLISHED") {
             throw new AppError(404, "Product not found");
         }
     } catch (error) {

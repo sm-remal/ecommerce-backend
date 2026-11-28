@@ -16,14 +16,29 @@ const cookieBaseOptions: CookieOptions = {
     path: "/",
 };
 
+// "30m" / "7d" / "3600" (seconds, jsonwebtoken style) → milliseconds, so the
+// cookie lives exactly as long as the JWT inside it instead of a hardcoded
+// value that drifts when JWT_*_EXPIRES_IN changes.
+const durationToMs = (value: string, fallbackMs: number) => {
+    const match = /^(\d+)\s*(ms|s|m|h|d|w)?$/i.exec(value.trim());
+    if (!match) {
+        console.warn(`Unrecognised token lifetime "${value}", using ${fallbackMs}ms for the cookie`);
+        return fallbackMs;
+    }
+
+    const amount = Number(match[1]);
+    const unitMs: Record<string, number> = { ms: 1, s: 1000, m: 60_000, h: 3_600_000, d: 86_400_000, w: 604_800_000 };
+    return amount * unitMs[(match[2] || "s").toLowerCase()]!;
+};
+
 const accessTokenCookieOptions: CookieOptions = {
     ...cookieBaseOptions,
-    maxAge: 30 * 60 * 1000,
+    maxAge: durationToMs(config.jwt_access_expires_in, 30 * 60 * 1000),
 };
 
 const refreshTokenCookieOptions: CookieOptions = {
     ...cookieBaseOptions,
-    maxAge: 7 * 24 * 60 * 60 * 1000,
+    maxAge: durationToMs(config.jwt_refresh_expires_in, 7 * 24 * 60 * 60 * 1000),
 };
 
 const setAuthCookies = (res: Response, tokens: Pick<AuthResponse, "accessToken" | "refreshToken">) => {

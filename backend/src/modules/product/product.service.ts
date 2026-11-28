@@ -1,3 +1,4 @@
+import { Prisma } from "../../generated/prisma/client";
 import { prisma } from "../../lib/prisma";
 import { AppError } from "../../utility/AppError";
 import {
@@ -12,6 +13,7 @@ import {
     ensureProductSkuIsUnique,
     generateUniqueProductSlug,
     mapProduct,
+    normalizeSpecifications,
     parseDateValue,
     productInclude,
     syncProductImages,
@@ -67,6 +69,7 @@ const createProduct = async (payload: CreateProductPayload, userId?: string) => 
                     sku,
                     description: payload.description?.trim() || null,
                     shortDescription: payload.shortDescription?.trim() || null,
+                    ...(payload.specifications ? { specifications: normalizeSpecifications(payload.specifications) } : {}),
                     categoryId: payload.categoryId,
                     brandId: payload.brandId || null,
                     price: payload.price,
@@ -256,6 +259,12 @@ const updateProduct = async (id: string, payload: UpdateProductPayload, userId?:
                     ...(nextSku ? { sku: nextSku } : {}),
                     ...(typeof payload.description !== "undefined" ? { description: payload.description?.trim() || null } : {}),
                     ...(typeof payload.shortDescription !== "undefined" ? { shortDescription: payload.shortDescription?.trim() || null } : {}),
+                    // null or [] clears the specification table.
+                    ...(typeof payload.specifications !== "undefined" ? {
+                        specifications: payload.specifications && payload.specifications.length
+                            ? normalizeSpecifications(payload.specifications)
+                            : Prisma.DbNull,
+                    } : {}),
                     ...(typeof payload.categoryId !== "undefined" ? { categoryId: payload.categoryId } : {}),
                     ...(typeof payload.brandId !== "undefined" ? { brandId: payload.brandId || null } : {}),
                     ...(typeof payload.price !== "undefined" ? { price: payload.price } : {}),
@@ -374,6 +383,45 @@ const deleteProduct = async (id: string) => {
     }
 };
 
+// "Related products" for the detail page: published products from the same
+// category first (featured, then newest); if that's not enough, top up with
+// products sharing a tag. Never the product itself.
+const getRelatedProducts = async (id: string, limit = 8) => {
+    const product = await prisma.product.findUnique({
+        where: { id },
+        select: { id: true, categoryId: true, tags: { select: { tagId: true } } },
+    });
+
+    if (!product) {
+        throw new AppError(404, responseMessages.common.notFound);
+    }
+
+    const orderBy: Prisma.ProductOrderByWithRelationInput[] = [{ isFeatured: "desc" }, { createdAt: "desc" }];
+    const sameCategory = await prisma.product.findMany({
+        where: { status: "PUBLISHED", categoryId: product.categoryId, id: { not: id } },
+        orderBy,
+        take: limit,
+        include: productInclude,
+    });
+
+    const tagIds = product.tags.map((tag) => tag.tagId);
+    const remaining = limit - sameCategory.length;
+    const sharedTags = remaining > 0 && tagIds.length
+        ? await prisma.product.findMany({
+            where: {
+                status: "PUBLISHED",
+                id: { notIn: [id, ...sameCategory.map((item) => item.id)] },
+                tags: { some: { tagId: { in: tagIds } } },
+            },
+            orderBy,
+            take: remaining,
+            include: productInclude,
+        })
+        : [];
+
+    return [...sameCategory, ...sharedTags].map((item) => mapProduct(item));
+};
+
 // Atomic increment. Note: Prisma's @updatedAt also bumps updatedAt here.
 const incrementViewCount = async (id: string) => {
     await prisma.product.update({
@@ -391,4 +439,5 @@ export const ProductService = {
     updateProduct,
     deleteProduct,
     incrementViewCount,
+    getRelatedProducts,
 };

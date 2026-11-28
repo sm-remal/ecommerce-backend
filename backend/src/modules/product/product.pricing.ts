@@ -20,7 +20,13 @@ export type PricedProductInput = {
     discountEndAt: Date | string | null;
 };
 
-export const roundMoney = (value: number) => Math.round(value * 100) / 100;
+// Round half-up to 2 decimals. Going through a scaled string avoids float
+// artefacts: Math.round(1.005 * 100) gives 100 (1.00) because 1.005 is stored
+// as 1.00499999…; Number("1.005e2") is exactly 100.5 → 101 (1.01).
+export const roundMoney = (value: number) => {
+    const rounded = Math.round(Number(`${value}e2`));
+    return Number.isFinite(rounded) ? Number(`${rounded}e-2`) : Math.round(value * 100) / 100;
+};
 
 // Returns undefined when the rule would make the item free or negative (e.g. a
 // category-wide FIXED 500 campaign hitting a 300 product). Such a rule is a

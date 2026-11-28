@@ -112,6 +112,23 @@ const getProductById = asyncHandler(async (req: AuthenticatedRequest, res: Respo
     });
 });
 
+const getRelatedProducts = asyncHandler(async (req: AuthenticatedRequest, res: Response) => {
+    const id = getQueryValue(req.params.id);
+    if (!id) {
+        throw new AppError(400, responseMessages.common.invalidInput);
+    }
+
+    const requestedLimit = parseNumber(req.query.limit);
+    const limit = Math.min(Math.max(Math.trunc(requestedLimit ?? 8), 1), 20);
+    const related = await ProductService.getRelatedProducts(id, limit);
+
+    sendResponse(res, 200, {
+        success: true,
+        message: responseMessages.product.listed,
+        data: await attachFinalPrices(related.map(toPublicProduct)),
+    });
+});
+
 const getProductBySlug = asyncHandler(async (req: AuthenticatedRequest, res: Response) => {
     const slug = getQueryValue(req.params.slug);
     if (!slug) {
@@ -183,6 +200,7 @@ export const ProductController = {
     getProducts,
     getProductById,
     getProductBySlug,
+    getRelatedProducts,
     updateProduct,
     deleteProduct,
 };

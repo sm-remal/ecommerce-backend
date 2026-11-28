@@ -86,6 +86,14 @@ const getCurrentUser = async (userId: string): Promise<AuthUser> => {
 
 const getSaltRounds = () => Number(config.bcrypt_salt_rounds || 12);
 
+// Hash of a random value with the real cost factor, computed once; used to
+// make "unknown email" logins take as long as "wrong password" ones.
+let dummyPasswordHash: Promise<string> | undefined;
+const getDummyPasswordHash = () => {
+    dummyPasswordHash ??= bcrypt.hash(crypto.randomBytes(16).toString("hex"), getSaltRounds());
+    return dummyPasswordHash;
+};
+
 const getAccessSecret = () => requireEnv(config.jwt_access_secrete, "JWT_ACCESS_SECRETE");
 
 const getRefreshSecret = () => requireEnv(config.jwt_refresh_secrete, "JWT_REFRESH_SECRETE");
@@ -191,17 +199,18 @@ const login = async (payload: LoginPayload): Promise<AuthResponse> => {
         }
 
         const user = await prisma.user.findUnique({ where: { email } });
-        if (!user) {
+
+        // Always run one bcrypt compare, even for unknown emails, so response
+        // time doesn't reveal which emails are registered.
+        const isPasswordValid = await bcrypt.compare(payload.password, user?.password ?? await getDummyPasswordHash());
+        if (!user || !isPasswordValid) {
             throw new AppError(401, "Invalid email or password");
         }
 
+        // Only after the password is proven: otherwise "Account is not active"
+        // would confirm to anyone that the email exists.
         if (user.status !== "ACTIVE") {
             throw new AppError(403, "Account is not active");
-        }
-
-        const isPasswordValid = await bcrypt.compare(payload.password, user.password);
-        if (!isPasswordValid) {
-            throw new AppError(401, "Invalid email or password");
         }
 
         const updatedUser = await prisma.user.update({

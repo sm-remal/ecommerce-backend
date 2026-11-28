@@ -9,6 +9,7 @@ import type {
     ProductItem,
     ProductListFilters,
     ProductSortBy,
+    ProductSpecification,
     ProductStatus,
     StockStatus,
     UpdateProductPayload,
@@ -325,6 +326,7 @@ export const mapProduct = (product: any): ProductItem => {
         sku: product.sku,
         description: product.description,
         shortDescription: product.shortDescription,
+        specifications: Array.isArray(product.specifications) ? product.specifications : [],
         categoryId: product.categoryId,
         brandId: product.brandId,
         price: Number(product.price),
@@ -496,7 +498,25 @@ export const syncProductTags = async (tx: any, productId: string, tags?: string[
     }
 };
 
-export const validateProductPayload = (payload: CreateProductPayload | UpdateProductPayload, isUpdate = false) => {
+// Up to 50 non-empty { label, value } rows, trimmed, order preserved.
+export const normalizeSpecifications = (value: unknown): ProductSpecification[] => {
+    if (!Array.isArray(value) || value.length > 50) {
+        throw new AppError(400, "specifications must be an array of at most 50 { label, value } items");
+    }
+
+    return value.map((row, index) => {
+        const label = typeof row?.label === "string" ? row.label.trim() : "";
+        const text = typeof row?.value === "string" ? row.value.trim() : "";
+
+        if (!label || !text || label.length > 80 || text.length > 500) {
+            throw new AppError(400, `specifications[${index}] needs a label (max 80 chars) and a value (max 500 chars)`);
+        }
+
+        return { label, value: text };
+    });
+};
+
+export const validateProductPayload =(payload: CreateProductPayload | UpdateProductPayload, isUpdate = false) => {
     const name = payload.name?.trim();
     const sku = payload.sku?.trim();
     const price = Number(payload.price);
@@ -519,6 +539,10 @@ export const validateProductPayload = (payload: CreateProductPayload | UpdatePro
 
     if (payload.discountType && !discountTypes.includes(payload.discountType)) {
         throw new AppError(400, "Invalid discount type");
+    }
+
+    if (typeof payload.specifications !== "undefined" && payload.specifications !== null) {
+        normalizeSpecifications(payload.specifications);
     }
 
     // Stock values feed Product.stock and Inventory.quantity directly, so

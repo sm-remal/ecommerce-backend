@@ -20,11 +20,16 @@ const envSchema = z.object({
         error: "NODE_ENV is required and must be development, test or production",
     }),
     PORT: z.coerce.number().int().positive().default(5000),
-    DATABASE_URL: z.string().optional(),
-    DATABASE_HOST: z.string().min(1, "DATABASE_HOST is required"),
-    DATABASE_USER: z.string().min(1, "DATABASE_USER is required"),
+    // Single source of truth for both the app and `prisma migrate`, so they can
+    // never point at different databases. DATABASE_HOST/USER/PASSWORD/NAME/PORT
+    // are still accepted as a fallback for older .env files.
+    DATABASE_URL: optionalString,
+    DATABASE_HOST: optionalString,
+    DATABASE_PORT: z.coerce.number().int().positive().default(3306),
+    DATABASE_USER: optionalString,
     DATABASE_PASSWORD: z.string().default(""),
-    DATABASE_NAME: z.string().min(1, "DATABASE_NAME is required"),
+    DATABASE_NAME: optionalString,
+    DATABASE_CONNECTION_LIMIT: z.coerce.number().int().min(1).max(100).default(10),
     APP_URL: optionalString,
     PASSWORD_RESET_URL: optionalString,
     BCRYPT_SALT_ROUNDS: z.coerce.number().int().min(10).max(15).default(12),
@@ -58,6 +63,27 @@ const envSchema = z.object({
         ]).default(false),
     ),
 }).superRefine((env, ctx) => {
+    if (env.DATABASE_URL) {
+        try {
+            const url = new URL(env.DATABASE_URL);
+            if (!["mysql:", "mariadb:"].includes(url.protocol) || !url.hostname || url.pathname.length < 2) {
+                throw new Error("invalid");
+            }
+        } catch {
+            ctx.addIssue({
+                code: "custom",
+                path: ["DATABASE_URL"],
+                message: "DATABASE_URL must look like mysql://USER:PASSWORD@HOST:3306/DATABASE",
+            });
+        }
+    } else if (!env.DATABASE_HOST || !env.DATABASE_USER || !env.DATABASE_NAME) {
+        ctx.addIssue({
+            code: "custom",
+            path: ["DATABASE_URL"],
+            message: "Set DATABASE_URL (or DATABASE_HOST, DATABASE_USER and DATABASE_NAME)",
+        });
+    }
+
     if (env.NODE_ENV === "production" && !env.REDIS_URL) {
         ctx.addIssue({
             code: "custom",
@@ -78,6 +104,29 @@ if (!parsedEnv.success) {
 
 const env = parsedEnv.data;
 
+const resolveDatabaseConnection = () => {
+    if (env.DATABASE_URL) {
+        const url = new URL(env.DATABASE_URL);
+        return {
+            host: url.hostname,
+            port: url.port ? Number(url.port) : 3306,
+            user: decodeURIComponent(url.username),
+            password: decodeURIComponent(url.password),
+            database: decodeURIComponent(url.pathname.slice(1)),
+        };
+    }
+
+    return {
+        host: env.DATABASE_HOST!,
+        port: env.DATABASE_PORT,
+        user: env.DATABASE_USER!,
+        password: env.DATABASE_PASSWORD,
+        database: env.DATABASE_NAME!,
+    };
+};
+
+const databaseConnection = resolveDatabaseConnection();
+
 export default {
     node_env: env.NODE_ENV,
     port: env.PORT,
@@ -91,10 +140,10 @@ export default {
     jwt_refresh_expires_in: env.JWT_REFRESH_EXPIRES_IN,
     reset_token_expires_in_minutes: String(env.RESET_TOKEN_EXPIRES_IN_MINUTES),
 
-    database_host: env.DATABASE_HOST,
-    database_user: env.DATABASE_USER,
-    database_password: env.DATABASE_PASSWORD,
-    database_name: env.DATABASE_NAME,
+    database: {
+        ...databaseConnection,
+        connectionLimit: env.DATABASE_CONNECTION_LIMIT,
+    },
 
     smtp_host: env.SMTP_HOST,
     smtp_port: String(env.SMTP_PORT),

@@ -27,15 +27,45 @@ const isPlainObject = (value: unknown): value is Record<string, unknown> => (
 
 const dangerousKeys = new Set(["__proto__", "prototype", "constructor"]);
 
-const stripDangerousHtml = (value: string) => value
-    .replace(/<script\b[^<]*(?:(?!<\/script>)<[^<]*)*<\/script>/gi, "")
-    .replace(/\son\w+\s*=\s*(['"]).*?\1/gi, "")
-    .replace(/\son\w+\s*=\s*[^\s>]+/gi, "")
-    .replace(/javascript\s*:/gi, "");
+// Secrets are compared/hashed byte-for-byte; rewriting them would silently
+// change a user's password or break a reset token.
+const rawValueKeys = new Set([
+    "password",
+    "currentPassword",
+    "newPassword",
+    "confirmPassword",
+    "token",
+    "resetToken",
+    "refreshToken",
+]);
 
-const sanitizeValue = (value: unknown): unknown => {
+// Attackers hide "javascript:" as "jav&#x61;script:" or "java&Tab;script:".
+// Decode character references first so the patterns below see the real text.
+const decodeCharacterReferences = (value: string) => value
+    .replace(/&#x([0-9a-f]+);?/gi, (_match, hex: string) => String.fromCodePoint(Number.parseInt(hex, 16)))
+    .replace(/&#(\d+);?/g, (_match, dec: string) => String.fromCodePoint(Number(dec)))
+    .replace(/&(colon|tab|newline);/gi, (_match, name: string) => ({ colon: ":", tab: "\t", newline: "\n" })[name.toLowerCase() as "colon" | "tab" | "newline"]);
+
+// Defense in depth only: the real XSS protection is escaping on output (React
+// does this by default; any field rendered with dangerouslySetInnerHTML must
+// be sanitized on the frontend, e.g. with DOMPurify).
+const stripDangerousHtml = (input: string) => {
+    if (!/[<&:]|on\w+\s*=/i.test(input)) {
+        return input; // fast path: plain text can't carry markup
+    }
+
+    return decodeCharacterReferences(input)
+        .replace(/<script\b[\s\S]*?(?:<\/script\s*>|$)/gi, "")
+        .replace(/<\/?(?:iframe|object|embed|base|meta|link|style|frame|frameset)\b[^>]*>/gi, "")
+        // on* handlers after whitespace, "/" (<svg/onload=…>) or a quote.
+        .replace(/([\s/"'])on[a-z]+\s*=\s*(?:"[^"]*"|'[^']*'|[^\s>]+)/gi, "$1")
+        .replace(/(?:java|vb)script\s*:/gi, "")
+        .replace(/data\s*:\s*text\/html/gi, "");
+};
+
+export const sanitizeValue = (value: unknown, key?: string): unknown => {
     if (typeof value === "string") {
-        return stripDangerousHtml(value);
+        return key && rawValueKeys.has(key) ? value : stripDangerousHtml(value);
     }
 
     if (Array.isArray(value)) {
@@ -43,9 +73,9 @@ const sanitizeValue = (value: unknown): unknown => {
     }
 
     if (isPlainObject(value)) {
-        return Object.entries(value).reduce<Record<string, unknown>>((sanitized, [key, item]) => {
-            if (!dangerousKeys.has(key)) {
-                sanitized[key] = sanitizeValue(item);
+        return Object.entries(value).reduce<Record<string, unknown>>((sanitized, [entryKey, item]) => {
+            if (!dangerousKeys.has(entryKey)) {
+                sanitized[entryKey] = sanitizeValue(item, entryKey);
             }
 
             return sanitized;

@@ -34,6 +34,8 @@ const buildSearchFilterWhereClause = async (filters: SearchFilterQuery): Promise
             // Public storefront search: always PUBLISHED, never honour a
             // client-supplied status (admins use /api/v1/products instead).
             status: defaultPublicStatus,
+            // Products of a hidden/draft category must not leak through search.
+            AND: [{ category: { status: "ACTIVE" } }],
         };
 
         if (filters.categoryId) {

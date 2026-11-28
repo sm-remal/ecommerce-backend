@@ -27,12 +27,20 @@ type UserRecord = {
 const userRoles = ["USER", "ADMIN"] as const;
 const userStatuses = ["ACTIVE", "INACTIVE", "SUSPENDED"] as const;
 
+// Avatars are rendered as <img src> in the admin panel. Only https URLs (e.g.
+// Cloudinary), so a "javascript:" value or a plain-http tracking pixel can't
+// be stored; "" clears it. Max 191 = the VARCHAR length of the column.
+const avatarSchema = z.union([
+    z.literal(""),
+    z.string().trim().max(191).url().refine((value) => value.startsWith("https://"), "Avatar must be an https URL"),
+]).optional();
+
 const createUserSchema = z.object({
     name: z.string().trim().min(1).max(120),
     email: z.string().trim().email().max(120).transform((value) => value.toLowerCase()),
     password: z.string().min(8),
     phone: z.string().trim().max(20).optional(),
-    avatar: z.string().trim().optional(),
+    avatar: avatarSchema,
     type: z.enum(userRoles).optional(),
     status: z.enum(userStatuses).optional(),
 });
@@ -42,7 +50,7 @@ const updateUserSchema = createUserSchema.partial();
 const updateProfileSchema = z.object({
     name: z.string().trim().min(1).max(120).optional(),
     phone: z.string().trim().max(20).optional(),
-    avatar: z.string().trim().optional(),
+    avatar: avatarSchema,
 });
 
 const userListQuerySchema = z.object({
