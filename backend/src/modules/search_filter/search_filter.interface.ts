@@ -21,7 +21,7 @@ export type SearchFilterQuery = {
 };
 
 export type SearchFilterResult = {
-    items: ProductItem[];
+    items: Omit<ProductItem, "costPrice">[];
     meta: {
         total: number;
         page: number;

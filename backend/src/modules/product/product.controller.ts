@@ -8,18 +8,26 @@ import {
     parseProductStatus,
     parseSortBy,
     parseStockStatus,
+    toPublicProduct,
 } from "./product.validation";
 import { responseMessages } from "../../utility/responseMessages";
 import sendResponse from "../../utility/sendResponse";
 import { writeAuditLog } from "../../utility/auditLog";
-import type { ProductListFilters } from "./product.interface";
+import { isAdminRequest, type AuthenticatedRequest } from "../../middleware/auth";
+import type { ProductItem, ProductListFilters } from "./product.interface";
 import { ProductService } from "./product.service";
 
-type AuthenticatedRequest = Request & {
-    user?: {
-        id: string;
-        email: string;
-    };
+// Guests must not learn that a draft/archived product exists, so respond 404.
+const ensureVisibleToRequester = (req: AuthenticatedRequest, product: ProductItem) => {
+    if (isAdminRequest(req)) {
+        return product;
+    }
+
+    if (product.status !== "PUBLISHED") {
+        throw new AppError(404, responseMessages.common.notFound);
+    }
+
+    return toPublicProduct(product);
 };
 
 const createProduct = asyncHandler(async (req: AuthenticatedRequest, res: Response) => {
@@ -38,7 +46,8 @@ const createProduct = asyncHandler(async (req: AuthenticatedRequest, res: Respon
     });
 });
 
-const getProducts = asyncHandler(async (req: Request, res: Response) => {
+const getProducts = asyncHandler(async (req: AuthenticatedRequest, res: Response) => {
+    const isAdmin = isAdminRequest(req);
     const filters: ProductListFilters = {};
 
     const search = getQueryValue(req.query.search);
@@ -60,7 +69,11 @@ const getProducts = asyncHandler(async (req: Request, res: Response) => {
     if (categoryId) filters.categoryId = categoryId;
     if (brandId) filters.brandId = brandId;
     if (tag) filters.tag = tag;
-    if (status) filters.status = status;
+    if (isAdmin) {
+        if (status) filters.status = status;
+    } else {
+        filters.status = "PUBLISHED";
+    }
     if (stockStatus) filters.stockStatus = stockStatus;
     if (sortBy) filters.sortBy = sortBy;
     if (typeof isFeatured !== "undefined") filters.isFeatured = isFeatured;
@@ -76,11 +89,13 @@ const getProducts = asyncHandler(async (req: Request, res: Response) => {
     sendResponse(res, 200, {
         success: true,
         message: responseMessages.product.listed,
-        data: products,
+        data: isAdmin
+            ? products
+            : { ...products, items: products.items.map(toPublicProduct) },
     });
 });
 
-const getProductById = asyncHandler(async (req: Request, res: Response) => {
+const getProductById = asyncHandler(async (req: AuthenticatedRequest, res: Response) => {
     const id = getQueryValue(req.params.id);
     if (!id) {
         throw new AppError(400, responseMessages.common.invalidInput);
@@ -91,11 +106,11 @@ const getProductById = asyncHandler(async (req: Request, res: Response) => {
     sendResponse(res, 200, {
         success: true,
         message: responseMessages.product.found,
-        data: product,
+        data: ensureVisibleToRequester(req, product),
     });
 });
 
-const getProductBySlug = asyncHandler(async (req: Request, res: Response) => {
+const getProductBySlug = asyncHandler(async (req: AuthenticatedRequest, res: Response) => {
     const slug = getQueryValue(req.params.slug);
     if (!slug) {
         throw new AppError(400, responseMessages.common.invalidInput);
@@ -106,7 +121,7 @@ const getProductBySlug = asyncHandler(async (req: Request, res: Response) => {
     sendResponse(res, 200, {
         success: true,
         message: responseMessages.product.found,
-        data: product,
+        data: ensureVisibleToRequester(req, product),
     });
 });
 

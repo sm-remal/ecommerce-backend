@@ -96,7 +96,30 @@ export const authMiddleware = async (req: AuthenticatedRequest, res: Response, n
     }
 };
 
-export const requireAdmin = (req: AuthenticatedRequest, res: Response, next: NextFunction) => {
+// For public routes whose response differs for admins (e.g. draft products).
+// Attaches req.user when a valid token is present; otherwise continues as a
+// guest instead of failing, so an expired cookie never breaks a public page.
+export const optionalAuth = async (req: AuthenticatedRequest, res: Response, next: NextFunction) => {
+    const token = getTokenFromRequest(req);
+
+    if (!token) {
+        next();
+        return;
+    }
+
+    try {
+        const decoded = AuthService.verifyAccessToken(token);
+        req.user = await getAuthenticatedUser(decoded.userId);
+    } catch {
+        delete req.user;
+    }
+
+    next();
+};
+
+export const isAdminRequest = (req: AuthenticatedRequest) => req.user?.type === "ADMIN";
+
+export const requireAdmin =(req: AuthenticatedRequest, res: Response, next: NextFunction) => {
     if (!req.user?.id) {
         next(new AppError(401, "Unauthorized"));
         return;

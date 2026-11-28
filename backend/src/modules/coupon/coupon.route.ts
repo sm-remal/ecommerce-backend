@@ -11,9 +11,11 @@ import {
 
 const router = Router();
 
-router.get("/", validateRequest({ query: couponListQuerySchema }), CouponController.getCoupons);
-router.get("/code/:code", CouponController.getCouponByCode);
-router.get("/:id", CouponController.getCouponById);
+// Listing/looking up coupons reveals every code (including inactive ones), so
+// it is admin-only. Customers check a code via POST /validate instead.
+router.get("/", authMiddleware, requireAdmin, validateRequest({ query: couponListQuerySchema }), CouponController.getCoupons);
+router.get("/code/:code", authMiddleware, requireAdmin, CouponController.getCouponByCode);
+router.get("/:id", authMiddleware, requireAdmin, CouponController.getCouponById);
 router.post("/", authMiddleware, requireAdmin, validateRequest({ body: createCouponSchema }), CouponController.createCoupon);
 router.post("/validate", validateRequest({ body: validateCouponSchema }), CouponController.validateCoupon);
 router.patch("/:id", authMiddleware, requireAdmin, validateRequest({ body: updateCouponSchema }), CouponController.updateCoupon);

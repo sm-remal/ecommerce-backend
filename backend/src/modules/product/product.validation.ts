@@ -349,7 +349,10 @@ export const mapProduct = (product: any): ProductItem => {
     };
 };
 
-export const generateUniqueProductSlug = async (baseValue: string, excludeId?: string) => {
+// Public (storefront) shape: never expose the purchase price.
+export const toPublicProduct = ({ costPrice: _costPrice, ...product }: ProductItem): Omit<ProductItem, "costPrice"> => product;
+
+export const generateUniqueProductSlug =async (baseValue: string, excludeId?: string) => {
     try {
         const baseSlug = slugify(baseValue);
 

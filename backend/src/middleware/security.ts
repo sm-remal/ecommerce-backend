@@ -55,12 +55,10 @@ const sanitizeValue = (value: unknown): unknown => {
     return value;
 };
 
-const getClientIp = (req: Request) => {
-    const forwardedFor = req.headers["x-forwarded-for"];
-    const ip = Array.isArray(forwardedFor) ? forwardedFor[0] : forwardedFor?.split(",")[0];
-
-    return ip?.trim() || req.ip || req.socket.remoteAddress || "unknown";
-};
+// Never read X-Forwarded-For directly: any client can set it to a fresh value on
+// every request and bypass the limiter. req.ip only honours that header when
+// Express "trust proxy" is enabled (TRUST_PROXY=true behind Nginx/cPanel).
+const getClientIp = (req: Request) => req.ip || req.socket.remoteAddress || "unknown";
 
 const cleanupRateLimitStore = () => {
     const now = Date.now();

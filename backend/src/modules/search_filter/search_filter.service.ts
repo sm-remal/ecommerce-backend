@@ -4,6 +4,7 @@ import {
     buildProductOrderBy,
     mapProduct,
     productInclude,
+    toPublicProduct,
 } from "../product/product.validation";
 import slugify from "../../utility/slugify";
 import type {
@@ -29,7 +30,9 @@ const buildSearchPagination = (filters: SearchFilterQuery) => {
 const buildSearchFilterWhereClause = async (filters: SearchFilterQuery): Promise<Prisma.ProductWhereInput> => {
     try {
         const where: Prisma.ProductWhereInput = {
-            status: filters.status || defaultPublicStatus,
+            // Public storefront search: always PUBLISHED, never honour a
+            // client-supplied status (admins use /api/v1/products instead).
+            status: defaultPublicStatus,
         };
 
         if (filters.categoryId) {
@@ -161,7 +164,7 @@ const searchProducts = async (filters: SearchFilterQuery = {}): Promise<SearchFi
         ]);
 
         return {
-            items: products.map((product) => mapProduct(product)),
+            items: products.map((product) => toPublicProduct(mapProduct(product))),
             meta: {
                 total,
                 page,
