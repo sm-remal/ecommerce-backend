@@ -17,10 +17,14 @@ const searchFilterQuerySchema = z.object({
     stockStatus: z.enum(stockStatuses).optional(),
     minPrice: z.coerce.number().nonnegative().optional(),
     maxPrice: z.coerce.number().nonnegative().optional(),
-    hasDiscount: z.coerce.boolean().optional(),
-    isFeatured: z.coerce.boolean().optional(),
-    isTrending: z.coerce.boolean().optional(),
-    isNewArrival: z.coerce.boolean().optional(),
+    // z.stringbool(), not z.coerce.boolean(): coerce runs Boolean("false"),
+    // which is true, so ?isFeatured=false used to return only featured
+    // products. stringbool reads "true"/"false"/"1"/"0"/"yes"/"no" correctly
+    // and rejects anything else with 400.
+    hasDiscount: z.stringbool().optional(),
+    isFeatured: z.stringbool().optional(),
+    isTrending: z.stringbool().optional(),
+    isNewArrival: z.stringbool().optional(),
     sortBy: z.enum(sortValues).optional(),
     page: z.coerce.number().int().positive().optional(),
     limit: z.coerce.number().int().positive().max(100).optional(),

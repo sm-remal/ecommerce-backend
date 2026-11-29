@@ -587,12 +587,12 @@ Storefront-এর search আর filter পেজের জন্য। সব en
 | `tag` | string | |
 | `stockStatus` | enum | |
 | `minPrice`, `maxPrice` | number ≥0 | **`finalPrice`** ধরে; max < min হলে `400` |
-| `hasDiscount` | `"true"` | এখন চলমান কোনো ছাড় আছে এমন প্রোডাক্ট |
-| `isFeatured`, `isTrending`, `isNewArrival` | `"true"` | |
+| `hasDiscount` | `"true"`\|`"false"` | `true` = এখন চলমান কোনো ছাড় আছে এমন প্রোডাক্ট; `false` বা বাদ দিলে কোনো filter নয় |
+| `isFeatured`, `isTrending`, `isNewArrival` | `"true"`\|`"false"` | `false` = যেগুলো featured/trending/new নয় |
 | `sortBy` | `newest` \| `oldest` \| `price_low` \| `price_high` \| `name_asc` \| `name_desc` \| `discount` | `discount` = সবচেয়ে বেশি ছাড় আগে |
 | `page`, `limit` | number | default limit 10, max 100 |
 
-> ⚠️ `hasDiscount`, `isFeatured`, `isTrending`, `isNewArrival`-এ শুধু `"true"` পাঠান, অথবা param বাদ দিন। `"false"` পাঠালেও বর্তমানে `true` হিসেবে ধরা হয়।
+Boolean param-এ `"true"`/`"false"` (বা `"1"`/`"0"`) পাঠান; অন্য কোনো মান দিলে `400`।
 
 **Response** — `{ items: Product[] (costPrice ছাড়া, finalPrice সহ), meta }`।
 
