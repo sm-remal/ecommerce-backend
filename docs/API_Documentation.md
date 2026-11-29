@@ -36,6 +36,7 @@
 24. [Notifications](#২৪-notifications) — `/notifications`
 25. [Activity Logs](#২৫-activity-logs) — `/activity-logs`
 26. [Enum রেফারেন্স](#২৬-enum-রেফারেন্স)
+27. [সব API-র পূর্ণ URL তালিকা](#২৭-সব-api-র-পূর্ণ-url-তালিকা)
 
 **Auth চিহ্ন:**
 
@@ -1261,3 +1262,282 @@ Admin-দের কাজের audit trail (কে কখন কী তৈর�
 | Activity `action` | `CREATE`, `UPDATE`, `DELETE`, `LOGIN`, `LOGOUT` |
 | SEO `targetType` | `product`, `category`, `brand` |
 | Product `sortBy` | `newest`, `oldest`, `price_low`, `price_high`, `name_asc`, `name_desc` (+ search-এ `discount`) |
+
+---
+
+## ২৭. সব API-র পূর্ণ URL তালিকা
+
+Development server-এ সব endpoint-এর পূর্ণ URL, Postman বা browser-এ সরাসরি ব্যবহারের জন্য। মোট **১৪৩টা endpoint** (১৪১টা API + ২টা server route)।
+
+- Base: `http://localhost:5000` (`PORT` বদলালে port বদলাবে)।
+- `/health` আর `/` ছাড়া সব API-তে **`/api/v1`** prefix লাগে, যেমন `http://localhost:5000/api/v1/users`।
+- `:id`, `:slug` ইত্যাদি আসল মান দিয়ে বদলাবেন, যেমন `http://localhost:5000/api/v1/products/clx123abc`।
+- Auth চিহ্নের অর্থ [শুরুতে](#সূচিপত্র) দেওয়া আছে।
+
+### Server
+
+| Method | URL | Auth |
+| --- | --- | --- |
+| GET | `http://localhost:5000/` | 🌐 |
+| GET | `http://localhost:5000/health` | 🌐 |
+
+### Auth
+
+| Method | URL | Auth |
+| --- | --- | --- |
+| POST | `http://localhost:5000/api/v1/auth/register` | 🌐 |
+| POST | `http://localhost:5000/api/v1/auth/login` | 🌐 |
+| POST | `http://localhost:5000/api/v1/auth/refresh-token` | 🌐 |
+| POST | `http://localhost:5000/api/v1/auth/forgot-password` | 🌐 |
+| POST | `http://localhost:5000/api/v1/auth/reset-password` | 🌐 |
+| POST | `http://localhost:5000/api/v1/auth/change-password` | 🔑 |
+| POST | `http://localhost:5000/api/v1/auth/logout` | 🔑 |
+| GET | `http://localhost:5000/api/v1/auth/me` | 🔑 |
+
+### Users
+
+| Method | URL | Auth |
+| --- | --- | --- |
+| GET | `http://localhost:5000/api/v1/users/me` | 🔑 |
+| PATCH | `http://localhost:5000/api/v1/users/me` | 🔑 |
+| GET | `http://localhost:5000/api/v1/users` | 🛡️ |
+| GET | `http://localhost:5000/api/v1/users/:id` | 🛡️ |
+| POST | `http://localhost:5000/api/v1/users` | 🛡️ |
+| PATCH | `http://localhost:5000/api/v1/users/:id` | 🛡️ |
+| DELETE | `http://localhost:5000/api/v1/users/:id` | 🛡️ |
+
+### Products
+
+| Method | URL | Auth |
+| --- | --- | --- |
+| GET | `http://localhost:5000/api/v1/products` | 🌐➕ |
+| GET | `http://localhost:5000/api/v1/products/slug/:slug` | 🌐➕ |
+| GET | `http://localhost:5000/api/v1/products/:id` | 🌐➕ |
+| GET | `http://localhost:5000/api/v1/products/:id/related` | 🌐 |
+| POST | `http://localhost:5000/api/v1/products` | 🛡️ |
+| PATCH | `http://localhost:5000/api/v1/products/:id` | 🛡️ |
+| DELETE | `http://localhost:5000/api/v1/products/:id` | 🛡️ |
+
+### Product Images
+
+| Method | URL | Auth |
+| --- | --- | --- |
+| GET | `http://localhost:5000/api/v1/product-images` | 🛡️ |
+| GET | `http://localhost:5000/api/v1/product-images/:id` | 🛡️ |
+| POST | `http://localhost:5000/api/v1/product-images` | 🛡️ |
+| PATCH | `http://localhost:5000/api/v1/product-images/:id` | 🛡️ |
+| DELETE | `http://localhost:5000/api/v1/product-images/:id` | 🛡️ |
+
+### Categories
+
+| Method | URL | Auth |
+| --- | --- | --- |
+| GET | `http://localhost:5000/api/v1/categories` | 🌐➕ |
+| GET | `http://localhost:5000/api/v1/categories/slug/:slug` | 🌐➕ |
+| GET | `http://localhost:5000/api/v1/categories/:id` | 🌐➕ |
+| POST | `http://localhost:5000/api/v1/categories` | 🛡️ |
+| PATCH | `http://localhost:5000/api/v1/categories/:id` | 🛡️ |
+| DELETE | `http://localhost:5000/api/v1/categories/:id` | 🛡️ |
+
+### Brands
+
+| Method | URL | Auth |
+| --- | --- | --- |
+| GET | `http://localhost:5000/api/v1/brands` | 🌐➕ |
+| GET | `http://localhost:5000/api/v1/brands/slug/:slug` | 🌐➕ |
+| GET | `http://localhost:5000/api/v1/brands/:id` | 🌐➕ |
+| POST | `http://localhost:5000/api/v1/brands` | 🛡️ |
+| PATCH | `http://localhost:5000/api/v1/brands/:id` | 🛡️ |
+| DELETE | `http://localhost:5000/api/v1/brands/:id` | 🛡️ |
+
+### Tags
+
+| Method | URL | Auth |
+| --- | --- | --- |
+| GET | `http://localhost:5000/api/v1/tags` | 🌐 |
+| GET | `http://localhost:5000/api/v1/tags/slug/:slug` | 🌐 |
+| GET | `http://localhost:5000/api/v1/tags/:id` | 🌐 |
+| POST | `http://localhost:5000/api/v1/tags` | 🛡️ |
+| PATCH | `http://localhost:5000/api/v1/tags/:id` | 🛡️ |
+| DELETE | `http://localhost:5000/api/v1/tags/:id` | 🛡️ |
+
+### Search & Filter
+
+| Method | URL | Auth |
+| --- | --- | --- |
+| GET | `http://localhost:5000/api/v1/search-filter/products` | 🌐 |
+| GET | `http://localhost:5000/api/v1/search-filter/suggestions` | 🌐 |
+| GET | `http://localhost:5000/api/v1/search-filter/filters` | 🌐 |
+
+### Orders
+
+| Method | URL | Auth |
+| --- | --- | --- |
+| POST | `http://localhost:5000/api/v1/orders` | 🌐➕ |
+| GET | `http://localhost:5000/api/v1/orders` | 🛡️ |
+| GET | `http://localhost:5000/api/v1/orders/number/:orderNumber` | 🛡️ |
+| GET | `http://localhost:5000/api/v1/orders/:id` | 🛡️ |
+| PATCH | `http://localhost:5000/api/v1/orders/:id` | 🛡️ |
+| PATCH | `http://localhost:5000/api/v1/orders/:id/status` | 🛡️ |
+| DELETE | `http://localhost:5000/api/v1/orders/:id` | 🛡️ |
+
+### Reviews
+
+| Method | URL | Auth |
+| --- | --- | --- |
+| GET | `http://localhost:5000/api/v1/reviews` | 🌐➕ |
+| GET | `http://localhost:5000/api/v1/reviews/product/:productId/stats` | 🌐 |
+| GET | `http://localhost:5000/api/v1/reviews/:id` | 🌐➕ |
+| POST | `http://localhost:5000/api/v1/reviews` | 🌐 |
+| PATCH | `http://localhost:5000/api/v1/reviews/:id` | 🛡️ |
+| PATCH | `http://localhost:5000/api/v1/reviews/:id/status` | 🛡️ |
+| DELETE | `http://localhost:5000/api/v1/reviews/:id` | 🛡️ |
+
+### Wishlist
+
+| Method | URL | Auth |
+| --- | --- | --- |
+| GET | `http://localhost:5000/api/v1/wishlist` | 🔑 |
+| GET | `http://localhost:5000/api/v1/wishlist/:id` | 🔑 |
+| POST | `http://localhost:5000/api/v1/wishlist` | 🔑 |
+| DELETE | `http://localhost:5000/api/v1/wishlist` | 🔑 |
+| DELETE | `http://localhost:5000/api/v1/wishlist/product/:productId` | 🔑 |
+| DELETE | `http://localhost:5000/api/v1/wishlist/:id` | 🔑 |
+
+### Coupons
+
+| Method | URL | Auth |
+| --- | --- | --- |
+| POST | `http://localhost:5000/api/v1/coupons/validate` | 🌐 |
+| GET | `http://localhost:5000/api/v1/coupons` | 🛡️ |
+| GET | `http://localhost:5000/api/v1/coupons/code/:code` | 🛡️ |
+| GET | `http://localhost:5000/api/v1/coupons/:id` | 🛡️ |
+| POST | `http://localhost:5000/api/v1/coupons` | 🛡️ |
+| PATCH | `http://localhost:5000/api/v1/coupons/:id` | 🛡️ |
+| PATCH | `http://localhost:5000/api/v1/coupons/:id/use` | 🛡️ |
+| DELETE | `http://localhost:5000/api/v1/coupons/:id` | 🛡️ |
+
+### Discounts
+
+| Method | URL | Auth |
+| --- | --- | --- |
+| GET | `http://localhost:5000/api/v1/discounts` | 🌐➕ |
+| GET | `http://localhost:5000/api/v1/discounts/:id` | 🌐➕ |
+| POST | `http://localhost:5000/api/v1/discounts` | 🛡️ |
+| PATCH | `http://localhost:5000/api/v1/discounts/:id` | 🛡️ |
+| PATCH | `http://localhost:5000/api/v1/discounts/:id/targets` | 🛡️ |
+| DELETE | `http://localhost:5000/api/v1/discounts/:id` | 🛡️ |
+
+### Banners
+
+| Method | URL | Auth |
+| --- | --- | --- |
+| GET | `http://localhost:5000/api/v1/banners` | 🌐➕ |
+| GET | `http://localhost:5000/api/v1/banners/:id` | 🌐➕ |
+| POST | `http://localhost:5000/api/v1/banners` | 🛡️ |
+| PATCH | `http://localhost:5000/api/v1/banners/:id` | 🛡️ |
+| DELETE | `http://localhost:5000/api/v1/banners/:id` | 🛡️ |
+
+### Inventories
+
+| Method | URL | Auth |
+| --- | --- | --- |
+| GET | `http://localhost:5000/api/v1/inventories` | 🛡️ |
+| GET | `http://localhost:5000/api/v1/inventories/logs` | 🛡️ |
+| GET | `http://localhost:5000/api/v1/inventories/product/:productId` | 🛡️ |
+| GET | `http://localhost:5000/api/v1/inventories/:id` | 🛡️ |
+| POST | `http://localhost:5000/api/v1/inventories` | 🛡️ |
+| PATCH | `http://localhost:5000/api/v1/inventories/:id` | 🛡️ |
+| PATCH | `http://localhost:5000/api/v1/inventories/product/:productId/adjust` | 🛡️ |
+| DELETE | `http://localhost:5000/api/v1/inventories/:id` | 🛡️ |
+
+### Media
+
+| Method | URL | Auth |
+| --- | --- | --- |
+| POST | `http://localhost:5000/api/v1/media/upload` | 🛡️ |
+| GET | `http://localhost:5000/api/v1/media` | 🛡️ |
+| GET | `http://localhost:5000/api/v1/media/:id` | 🛡️ |
+| POST | `http://localhost:5000/api/v1/media` | 🛡️ |
+| PATCH | `http://localhost:5000/api/v1/media/:id` | 🛡️ |
+| DELETE | `http://localhost:5000/api/v1/media/:id` | 🛡️ |
+
+### Contact
+
+| Method | URL | Auth |
+| --- | --- | --- |
+| GET | `http://localhost:5000/api/v1/contact/info` | 🌐 |
+| POST | `http://localhost:5000/api/v1/contact/submit` | 🌐 |
+
+### Settings
+
+| Method | URL | Auth |
+| --- | --- | --- |
+| GET | `http://localhost:5000/api/v1/settings` | 🌐 |
+| POST | `http://localhost:5000/api/v1/settings` | 🛡️ |
+| PUT | `http://localhost:5000/api/v1/settings` | 🛡️ |
+| PATCH | `http://localhost:5000/api/v1/settings` | 🛡️ |
+| DELETE | `http://localhost:5000/api/v1/settings` | 🛡️ |
+
+### SEO
+
+| Method | URL | Auth |
+| --- | --- | --- |
+| GET | `http://localhost:5000/api/v1/seo` | 🌐 |
+| GET | `http://localhost:5000/api/v1/seo/target/:targetType/:targetId` | 🌐 |
+| GET | `http://localhost:5000/api/v1/seo/:id` | 🌐 |
+| POST | `http://localhost:5000/api/v1/seo` | 🛡️ |
+| PATCH | `http://localhost:5000/api/v1/seo/:id` | 🛡️ |
+| PATCH | `http://localhost:5000/api/v1/seo/:id/attach` | 🛡️ |
+| PATCH | `http://localhost:5000/api/v1/seo/target/:targetType/:targetId/unlink` | 🛡️ |
+| DELETE | `http://localhost:5000/api/v1/seo/:id` | 🛡️ |
+
+### Dashboard
+
+| Method | URL | Auth |
+| --- | --- | --- |
+| GET | `http://localhost:5000/api/v1/dashboard/overview` | 🛡️ |
+
+### Analytics
+
+| Method | URL | Auth |
+| --- | --- | --- |
+| POST | `http://localhost:5000/api/v1/analytics/track` | 🌐 |
+| GET | `http://localhost:5000/api/v1/analytics/overview` | 🛡️ |
+| GET | `http://localhost:5000/api/v1/analytics/sales` | 🛡️ |
+| GET | `http://localhost:5000/api/v1/analytics/products` | 🛡️ |
+| GET | `http://localhost:5000/api/v1/analytics/customers` | 🛡️ |
+| GET | `http://localhost:5000/api/v1/analytics/traffic` | 🛡️ |
+
+### Reports
+
+| Method | URL | Auth |
+| --- | --- | --- |
+| GET | `http://localhost:5000/api/v1/reports/overview` | 🛡️ |
+| GET | `http://localhost:5000/api/v1/reports/sales` | 🛡️ |
+| GET | `http://localhost:5000/api/v1/reports/inventory` | 🛡️ |
+| GET | `http://localhost:5000/api/v1/reports/products` | 🛡️ |
+| GET | `http://localhost:5000/api/v1/reports/customers` | 🛡️ |
+
+### Notifications
+
+| Method | URL | Auth |
+| --- | --- | --- |
+| GET | `http://localhost:5000/api/v1/notifications` | 🛡️ |
+| GET | `http://localhost:5000/api/v1/notifications/summary` | 🛡️ |
+| GET | `http://localhost:5000/api/v1/notifications/stock` | 🛡️ |
+| GET | `http://localhost:5000/api/v1/notifications/orders` | 🛡️ |
+| GET | `http://localhost:5000/api/v1/notifications/reviews` | 🛡️ |
+| GET | `http://localhost:5000/api/v1/notifications/promotions` | 🛡️ |
+| PATCH | `http://localhost:5000/api/v1/notifications/read-all` | 🛡️ |
+| PATCH | `http://localhost:5000/api/v1/notifications/dismiss-all` | 🛡️ |
+| PATCH | `http://localhost:5000/api/v1/notifications/:id/read` | 🛡️ |
+| PATCH | `http://localhost:5000/api/v1/notifications/:id/unread` | 🛡️ |
+| PATCH | `http://localhost:5000/api/v1/notifications/:id/dismiss` | 🛡️ |
+
+### Activity Logs
+
+| Method | URL | Auth |
+| --- | --- | --- |
+| GET | `http://localhost:5000/api/v1/activity-logs` | 🛡️ |
+| GET | `http://localhost:5000/api/v1/activity-logs/:id` | 🛡️ |
