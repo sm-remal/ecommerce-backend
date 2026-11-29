@@ -329,7 +329,7 @@ POST-এর যেকোনো field (সব optional)। `password` পাঠ�
   discountType: "PERCENTAGE"|"FIXED"|null, discountValue: number|null,
   discountStartAt|null, discountEndAt|null,
   stock, lowStockThreshold,
-  stockStatus: "AVAILABLE"|"LOW_STOCK"|"OUT_OF_STOCK"|"COMING_SOON",
+  stockStatus: "AVAILABLE"|"LOW_STOCK"|"OUT_OF_STOCK"|"COMING_SOON"|"HIDDEN",
   status: "DRAFT"|"PUBLISHED"|"ARCHIVED",
   isFeatured, isTrending, isNewArrival, viewCount,
   metaTitle|null, metaDescription|null, metaKeywords|null,
@@ -360,7 +360,9 @@ POST-এর যেকোনো field (সব optional)। `password` পাঠ�
 | PATCH | `/products/:id` | 🛡️ | বদল |
 | DELETE | `/products/:id` | 🛡️ | মোছা / archive |
 
-Guest শুধু `PUBLISHED` প্রোডাক্ট পায়, `costPrice` ছাড়া; draft/archived চাইলে `404`। Admin সব পায়।
+Guest শুধু `PUBLISHED` আর `HIDDEN` নয় এমন প্রোডাক্ট পায়, `costPrice` ছাড়া; draft, archived বা hidden প্রোডাক্ট চাইলে `404`। Admin সব পায়।
+
+**`stockStatus: "HIDDEN"`:** published প্রোডাক্টকে সাময়িকভাবে storefront থেকে সরানোর জন্য, যেমন seasonal পণ্য। এতে URL, SEO আর পরিসংখ্যান থেকে যায়, আর এক ক্লিকে আবার দেখানো যায়। Storefront-এর কোনো পথে (তালিকা, detail, search, related, wishlist, review, order) প্রোডাক্টটা আসে না। `COMING_SOON`-এর মতো এটাও stock বদলালে থেকে যায়; বদলাতে `stockStatus` আলাদা করে পাঠাতে হয়।
 
 ### GET `/products`
 
@@ -422,7 +424,7 @@ if (data.slug !== decodeURIComponent(params.slug)) {
 | `discountStartAt`, `discountEndAt` | date\|null | end > start |
 | `stock` | integer | 0–1,000,000, default 0 |
 | `lowStockThreshold` | integer | default 3 |
-| `stockStatus` | enum | শুধু `COMING_SOON` মানা হয়; বাকি stock থেকে হিসাব হয় |
+| `stockStatus` | enum | শুধু `COMING_SOON` আর `HIDDEN` মানা হয়; বাকি stock থেকে হিসাব হয় |
 | `status` | enum | default `DRAFT` |
 | `isFeatured`, `isTrending`, `isNewArrival` | boolean | default false |
 | `metaTitle`, `metaDescription`, `metaKeywords` | string | |
@@ -634,7 +636,11 @@ Boolean param-এ `"true"`/`"false"` (বা `"1"`/`"0"`) পাঠান; অ�
   customerName, phone, email|null, address, message|null,
   channel: "WHATSAPP"|"MESSENGER"|"EMAIL_FORM",
   status: "PENDING"|"CONFIRMED"|"PROCESSING"|"COMPLETED"|"CANCELLED",
-  estimatedTotal: number|null, adminNote|null, createdAt, updatedAt,
+  subtotal: number|null,          // সব item-এর যোগফল
+  discountAmount: number|null,    // coupon-এর ছাড় (coupon না থাকলে null)
+  couponCode: string|null,
+  estimatedTotal: number|null,    // subtotal − discountAmount = কাস্টমার যা দেবে
+  adminNote|null, createdAt, updatedAt,
   items: {
     id, orderRequestId, productId|null, productName,
     unitPrice: number, quantity, subtotal: number,
@@ -667,16 +673,25 @@ Boolean param-এ `"true"`/`"false"` (বা `"1"`/`"0"`) পাঠান; অ�
 | `items[].productId` | string | কাস্টমারের জন্য **required** |
 | `items[].quantity` | integer | 1–1000, default 1 |
 | `items[].productName`, `items[].unitPrice` | | শুধু admin-এর manual item-এর জন্য |
+| `couponCode` | string | optional, 2–80 অক্ষর (বড়-ছোট হাতের অক্ষর যেকোনো); `""` = coupon নেই |
 
 **দামের নিয়ম:**
 - দাম **server** হিসাব করে (`finalPrice`); কাস্টমারের পাঠানো `unitPrice` উপেক্ষা করা হয়।
-- `estimatedTotal` = সব `subtotal`-এর যোগফল। Confirmation পেজে response-এর এই মান দেখান।
+- `subtotal` = সব item-এর যোগফল; `estimatedTotal` = `subtotal − discountAmount`। Confirmation পেজে response-এর এই মানগুলো দেখান।
+
+**Coupon:**
+- Server কোডটা server-এর হিসাব করা `subtotal`-এর ওপর যাচাই করে: চালু আছে কিনা, তারিখ, ব্যবহারের সীমা, ন্যূনতম order। হিসাব [`POST /coupons/validate`](#post-couponsvalidate)-এর মতোই।
+- কোড অবৈধ হলে order তৈরি হয় না: `400 Invalid coupon code`, `400 Coupon has expired`, `400 Coupon usage limit reached`, `400 Minimum order amount is X` ইত্যাদি। ফর্মে `message` দেখান।
+- Order তৈরির সঙ্গে একই transaction-এ coupon-এর ব্যবহার এক বাড়ে। শেষ ব্যবহারটা দুজন একসঙ্গে পাবে না; order ব্যর্থ হলে ব্যবহার গোনা হয় না।
+- Order **CANCELLED** হলে ব্যবহার ফেরত যায়; আবার PENDING করলে আবার গোনা হয়।
+- Admin পরে item বদলালে ছাড় নতুন `subtotal` অনুযায়ী আবার হিসাব হয়। একটা order-এর coupon পরে বদলানো বা যোগ করা যায় না।
+- Storefront-এ checkout-এর আগে ছাড় দেখাতে `POST /coupons/validate` ব্যবহার করুন, আর order-এ একই `couponCode` পাঠান।
 
 **কাস্টমার order-এর যাচাই** (admin-এর জন্য প্রযোজ্য নয়):
 
 | অবস্থা | Response |
 | --- | --- |
-| প্রোডাক্ট নেই বা published নয় | `404 One or more ordered products were not found` |
+| প্রোডাক্ট নেই, published নয়, বা `HIDDEN` | `404 One or more ordered products were not found` |
 | `COMING_SOON` প্রোডাক্ট | `400` |
 | Stock-এর চেয়ে বেশি পরিমাণ (একই প্রোডাক্টের সব লাইন মিলিয়ে) | `400 Only N item(s) of … available` / `… is out of stock` |
 | `productId` ছাড়া item | `400 Each order item must reference a product` |
@@ -818,7 +833,7 @@ Body: `{ status: boolean }` — `true` = প্রকাশ।
 
 ### POST `/coupons/validate`
 
-Storefront-এ কাস্টমারের কোড যাচাইয়ের একমাত্র পথ।
+Checkout-এর আগে কাস্টমারকে ছাড় দেখানোর জন্য। আসল ছাড় কাটা হয় order তৈরির সময়, `POST /orders`-এর `couponCode` দিয়ে ([Orders](#১০-orders))।
 
 | Body field | Type | নিয়ম |
 | --- | --- | --- |
@@ -892,7 +907,7 @@ Campaign discount — কয়েকটা প্রোডাক্ট বা �
 
 PATCH-এ সেভ করা মান + নতুন মান মিলিয়ে আবার যাচাই হয়। `productIds`/`categoryIds` পাঠালে সেই সেট পুরো বদলে যায় (`[]` = খালি)।
 
-> Category-র ছাড় শুধু সেই category-র প্রোডাক্টে প্রযোজ্য, তার subcategory-তে নয়।
+> Category-র ছাড় সেই category আর তার **সব subcategory**-র প্রোডাক্টে প্রযোজ্য। যেমন "Mugs"-এ ২০% ছাড় দিলে "Mugs → Magic Mug"-এর প্রোডাক্টও পায়। Child category-র ছাড় parent-এর প্রোডাক্টে যায় না। `finalPrice` আর order-এ যেকোনো গভীরতা পর্যন্ত কাজ করে; search-এর `hasDiscount` filter তিন স্তর পর্যন্ত ধরে।
 
 ---
 
@@ -1100,7 +1115,7 @@ const imageUrl = res.data.data.url;   // product/banner/category-তে এই U
     pendingOrders, totalRevenue, pendingReviews, todayVisitors, monthlyVisitors
   },
   salesSnapshot:     { todayOrders, todayRevenue, monthlyOrders, monthlyRevenue, completedRevenue, averageOrderValue },
-  inventorySnapshot: { totalStock, reservedStock, lowStockProducts, outOfStockProducts, comingSoonProducts },
+  inventorySnapshot: { totalStock, reservedStock, lowStockProducts, outOfStockProducts, comingSoonProducts, hiddenProducts },
   productSnapshot:   { publishedProducts, draftProducts, archivedProducts, featuredProducts, trendingProducts, newArrivalProducts, totalViews },
   recentOrders:      { id, orderNumber, customerName, phone, status, estimatedTotal, createdAt }[],
   lowStockProducts:  { id, name, slug, sku, stock, lowStockThreshold, stockStatus }[],
@@ -1249,7 +1264,7 @@ Admin-দের কাজের audit trail (কে কখন কী তৈর�
 | User `type` | `USER`, `ADMIN` |
 | User `status` | `ACTIVE`, `INACTIVE`, `SUSPENDED` |
 | Product `status` | `DRAFT`, `PUBLISHED`, `ARCHIVED` |
-| `stockStatus` | `AVAILABLE`, `LOW_STOCK`, `OUT_OF_STOCK`, `COMING_SOON` |
+| `stockStatus` | `AVAILABLE`, `LOW_STOCK`, `OUT_OF_STOCK`, `COMING_SOON`, `HIDDEN` (শেষ দুটো admin বসায়) |
 | Category / Brand `status` | `ACTIVE`, `DRAFT`, `HIDDEN` |
 | `discountType` / Coupon & Discount `type` | `PERCENTAGE`, `FIXED` |
 | Order `channel` | `WHATSAPP`, `MESSENGER`, `EMAIL_FORM` |

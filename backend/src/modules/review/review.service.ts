@@ -1,4 +1,5 @@
 import { prisma } from "../../lib/prisma";
+import { isStorefrontVisible } from "../product/product.validation";
 import { AppError } from "../../utility/AppError";
 import { buildPagination, buildPaginationMeta } from "../../utility/pagination";
 import { responseMessages } from "../../utility/responseMessages";
@@ -21,10 +22,10 @@ const ensureReviewProductExists = async (productId: string, options: { published
     try {
         const product = await prisma.product.findUnique({
             where: { id: productId },
-            select: { id: true, status: true },
+            select: { id: true, status: true, stockStatus: true },
         });
 
-        if (!product || (options.publishedOnly && product.status !== "PUBLISHED")) {
+        if (!product || (options.publishedOnly && !isStorefrontVisible(product))) {
             throw new AppError(404, "Product not found");
         }
     } catch (error) {

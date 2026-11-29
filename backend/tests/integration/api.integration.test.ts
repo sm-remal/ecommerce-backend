@@ -359,6 +359,120 @@ describe("API integration (real MySQL)", { skip: skipReason }, () => {
         }
     });
 
+    // Note: POST /orders is limited to 10 per IP per 15 min; this suite stays under it.
+    it("applies a coupon to an order and consumes its use atomically", async () => {
+        const product = await api("POST", "/api/v1/products", {
+            name: "Coupon Mug", sku: "COUPON-MUG", categoryId, price: 1000, stock: 50, status: "PUBLISHED",
+        }, adminCookie);
+        const couponProductId = product.body.data.id;
+
+        const coupon = await api("POST", "/api/v1/coupons", {
+            code: "save10", type: "PERCENTAGE", value: 10, maxDiscountAmount: 150, usageLimit: 1,
+            startDate: "2020-01-01T00:00:00Z", endDate: "2099-01-01T00:00:00Z",
+        }, adminCookie);
+        assert.equal(coupon.status, 201, JSON.stringify(coupon.body));
+
+        const order = await api("POST", "/api/v1/orders", {
+            customerName: "Coupon Customer", phone: "01711111111", address: "Dhaka", channel: "WHATSAPP",
+            couponCode: "SAVE10", items: [{ productId: couponProductId, quantity: 2 }],
+        });
+        assert.equal(order.status, 201, JSON.stringify(order.body));
+        // 2 × 1000 = 2000; 10% = 200, capped at maxDiscountAmount 150.
+        assert.equal(order.body.data.subtotal, 2000);
+        assert.equal(order.body.data.discountAmount, 150);
+        assert.equal(order.body.data.estimatedTotal, 1850);
+        assert.equal(order.body.data.couponCode, "SAVE10");
+
+        const used = async () => (await prisma.coupon.findUniqueOrThrow({ where: { code: "SAVE10" } })).usedCount;
+        assert.equal(await used(), 1);
+
+        // usageLimit 1 → the second order is refused and nothing is created.
+        const second = await api("POST", "/api/v1/orders", {
+            customerName: "Late Customer", phone: "01722222222", address: "Dhaka", channel: "WHATSAPP",
+            couponCode: "SAVE10", items: [{ productId: couponProductId, quantity: 1 }],
+        });
+        assert.equal(second.status, 400);
+        assert.match(second.body.message, /usage limit/);
+
+        const unknown = await api("POST", "/api/v1/orders", {
+            customerName: "Guess", phone: "01733333333", address: "Dhaka", channel: "WHATSAPP",
+            couponCode: "NOPE99", items: [{ productId: couponProductId, quantity: 1 }],
+        });
+        assert.equal(unknown.status, 400);
+        assert.match(unknown.body.message, /Invalid coupon code/);
+
+        // Cancelling gives the use back; reopening takes it again.
+        await api("PATCH", `/api/v1/orders/${order.body.data.id}/status`, { status: "CANCELLED" }, adminCookie);
+        assert.equal(await used(), 0);
+        await api("PATCH", `/api/v1/orders/${order.body.data.id}/status`, { status: "PENDING" }, adminCookie);
+        assert.equal(await used(), 1);
+
+        // Admin changes items → the coupon is re-applied to the new subtotal.
+        const edited = await api("PATCH", `/api/v1/orders/${order.body.data.id}`, {
+            items: [{ productId: couponProductId, quantity: 1 }],
+        }, adminCookie);
+        assert.equal(edited.status, 200, JSON.stringify(edited.body));
+        assert.equal(edited.body.data.subtotal, 1000);
+        assert.equal(edited.body.data.discountAmount, 100);
+        assert.equal(edited.body.data.estimatedTotal, 900);
+    });
+
+    it("hides a HIDDEN product from every storefront path but keeps it for admins", async () => {
+        const created = await api("POST", "/api/v1/products", {
+            name: "Seasonal Frame", sku: "HIDDEN-001", categoryId, price: 700, stock: 5,
+            status: "PUBLISHED", stockStatus: "HIDDEN",
+        }, adminCookie);
+        assert.equal(created.status, 201, JSON.stringify(created.body));
+        const hidden = created.body.data;
+        assert.equal(hidden.stockStatus, "HIDDEN");
+
+        const slugPath = `/api/v1/products/slug/${encodeURIComponent(hidden.slug)}`;
+        assert.equal((await api("GET", slugPath)).status, 404);
+        assert.equal((await api("GET", slugPath, undefined, adminCookie)).status, 200);
+
+        const list = await api("GET", "/api/v1/products?limit=100");
+        assert.ok(!list.body.data.items.some((item: { id: string }) => item.id === hidden.id));
+        const sneaky = await api("GET", "/api/v1/products?stockStatus=HIDDEN");
+        assert.equal(sneaky.body.data.items.length, 0);
+
+        const search = await api("GET", "/api/v1/search-filter/products?search=Seasonal");
+        assert.equal(search.body.data.items.length, 0);
+
+        const order = await api("POST", "/api/v1/orders", {
+            customerName: "X", phone: "01744444444", address: "Dhaka", channel: "WHATSAPP",
+            items: [{ productId: hidden.id, quantity: 1 }],
+        });
+        assert.equal(order.status, 404);
+
+        // Stock changes don't un-hide it.
+        await api("PATCH", `/api/v1/inventories/product/${hidden.id}/adjust`, { type: "INCREASE", quantity: 3 }, adminCookie);
+        const after = await prisma.product.findUniqueOrThrow({ where: { id: hidden.id }, select: { stock: true, stockStatus: true } });
+        assert.equal(after.stock, 8);
+        assert.equal(after.stockStatus, "HIDDEN");
+    });
+
+    it("applies a parent-category campaign to products in its subcategory", async () => {
+        const parent = await api("POST", "/api/v1/categories", { name: "Gifts", status: "ACTIVE" }, adminCookie);
+        const child = await api("POST", "/api/v1/categories", { name: "Frames", status: "ACTIVE", parentId: parent.body.data.id }, adminCookie);
+        const framed = await api("POST", "/api/v1/products", {
+            name: "Wooden Frame", sku: "FRAME-SUB-001", categoryId: child.body.data.id, price: 1000, stock: 5, status: "PUBLISHED",
+        }, adminCookie);
+
+        const campaign = await api("POST", "/api/v1/discounts", {
+            name: "Gift Week", type: "PERCENTAGE", value: 20,
+            startDate: "2020-01-01T00:00:00Z", endDate: "2099-01-01T00:00:00Z",
+            categoryIds: [parent.body.data.id],
+        }, adminCookie);
+        assert.equal(campaign.status, 201, JSON.stringify(campaign.body));
+
+        const detail = await api("GET", `/api/v1/products/slug/${encodeURIComponent(framed.body.data.slug)}`);
+        assert.equal(detail.body.data.finalPrice, 800);
+        assert.equal(detail.body.data.discountPercent, 20);
+
+        const discounted = await api("GET", "/api/v1/search-filter/products?hasDiscount=true&search=Wooden");
+        assert.deepEqual(discounted.body.data.items.map((item: { id: string }) => item.id), [framed.body.data.id]);
+    });
+
     it("locks an account after 5 wrong passwords, even with the right one", async () => {
         const bcrypt = (await import("bcrypt")).default;
         await prisma.user.create({

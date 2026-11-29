@@ -35,6 +35,10 @@ export type OrderRequestItem = {
     message: string | null;
     channel: OrderSource;
     status: OrderStatus;
+    // subtotal (items) - discountAmount (coupon) = estimatedTotal (to pay)
+    subtotal: number | null;
+    discountAmount: number | null;
+    couponCode: string | null;
     estimatedTotal: number | null;
     adminNote: string | null;
     createdAt: Date;
@@ -59,6 +63,7 @@ export type CreateOrderPayload = {
     message?: string;
     channel: OrderSource;
     items: OrderItemInput[];
+    couponCode?: string;
 };
 
 export type UpdateOrderPayload = Partial<Omit<CreateOrderPayload, "channel" | "email">> & {

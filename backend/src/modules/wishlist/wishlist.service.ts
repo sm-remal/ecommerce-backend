@@ -1,4 +1,5 @@
 import { prisma } from "../../lib/prisma";
+import { isStorefrontVisible } from "../product/product.validation";
 import { AppError } from "../../utility/AppError";
 import { buildPagination, buildPaginationMeta } from "../../utility/pagination";
 import { responseMessages } from "../../utility/responseMessages";
@@ -13,11 +14,11 @@ const ensureWishlistProductExists = async (productId: string) => {
     try {
         const product = await prisma.product.findUnique({
             where: { id: productId },
-            select: { id: true, status: true },
+            select: { id: true, status: true, stockStatus: true },
         });
 
-        // Only storefront products can be saved; drafts must stay invisible.
-        if (!product || product.status !== "PUBLISHED") {
+        // Only storefront products can be saved; drafts/HIDDEN stay invisible.
+        if (!product || !isStorefrontVisible(product)) {
             throw new AppError(404, "Product not found");
         }
     } catch (error) {

@@ -51,6 +51,7 @@ const getDashboardOverview = async (query: DashboardQuery = {}): Promise<Dashboa
             inventoryStock,
             lowStockProductsCount,
             comingSoonProducts,
+            hiddenProducts,
             productViews,
             publishedProducts,
             draftProducts,
@@ -89,6 +90,7 @@ const getDashboardOverview = async (query: DashboardQuery = {}): Promise<Dashboa
             prisma.product.aggregate({ where: { status: "PUBLISHED" }, _sum: { stock: true } }),
             prisma.product.count({ where: { status: "PUBLISHED", stockStatus: "LOW_STOCK" } }),
             prisma.product.count({ where: { status: "PUBLISHED", stockStatus: "COMING_SOON" } }),
+            prisma.product.count({ where: { status: "PUBLISHED", stockStatus: "HIDDEN" } }),
             prisma.product.aggregate({ _sum: { viewCount: true } }),
             prisma.product.count({ where: { status: "PUBLISHED" } }),
             prisma.product.count({ where: { status: "DRAFT" } }),
@@ -233,6 +235,7 @@ const getDashboardOverview = async (query: DashboardQuery = {}): Promise<Dashboa
                 lowStockProducts: lowStockProductsCount,
                 outOfStockProducts: outOfStock,
                 comingSoonProducts,
+                hiddenProducts,
             },
             productSnapshot: {
                 publishedProducts,

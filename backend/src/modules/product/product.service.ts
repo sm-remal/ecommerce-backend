@@ -18,6 +18,7 @@ import {
     normalizeSpecifications,
     parseDateValue,
     productInclude,
+    STOREFRONT_PRODUCT_WHERE,
     syncProductImages,
     syncProductTags,
     validateProductPayload,
@@ -269,7 +270,9 @@ const updateProduct = async (id: string, payload: UpdateProductPayload, userId?:
         // Same rules as the inventory module: keep an admin-set COMING_SOON
         // unless stockStatus is sent, and never drop below reserved stock.
         const requestedStockStatus = payload.stockStatus
-            ?? (existingProduct.stockStatus === "COMING_SOON" ? "COMING_SOON" : undefined);
+            ?? (existingProduct.stockStatus === "COMING_SOON" || existingProduct.stockStatus === "HIDDEN"
+                ? existingProduct.stockStatus
+                : undefined);
         const stockStatus = calculateStockStatus(stock, lowStockThreshold, requestedStockStatus);
         const reservedQuantity = existingProduct.inventory?.reservedQuantity ?? 0;
 
@@ -432,7 +435,7 @@ const getRelatedProducts = async (id: string, limit = 8) => {
 
     const orderBy: Prisma.ProductOrderByWithRelationInput[] = [{ isFeatured: "desc" }, { createdAt: "desc" }];
     const sameCategory = await prisma.product.findMany({
-        where: { status: "PUBLISHED", categoryId: product.categoryId, id: { not: id } },
+        where: { ...STOREFRONT_PRODUCT_WHERE, categoryId: product.categoryId, id: { not: id } },
         orderBy,
         take: limit,
         include: productInclude,
@@ -443,7 +446,7 @@ const getRelatedProducts = async (id: string, limit = 8) => {
     const sharedTags = remaining > 0 && tagIds.length
         ? await prisma.product.findMany({
             where: {
-                status: "PUBLISHED",
+                ...STOREFRONT_PRODUCT_WHERE,
                 id: { notIn: [id, ...sameCategory.map((item) => item.id)] },
                 tags: { some: { tagId: { in: tagIds } } },
             },

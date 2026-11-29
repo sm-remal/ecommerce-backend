@@ -74,6 +74,58 @@ const calculateDiscountAmount = (coupon: ReturnType<typeof mapCoupon>, orderAmou
     return Math.min(cappedDiscount, orderAmount);
 };
 
+const roundMoney = (value: number) => Math.round(value * 100) / 100;
+
+// Used by order creation: same checks and maths as POST /coupons/validate, so
+// the discount a customer is shown is exactly the discount the order gets.
+// Usage is NOT consumed here — consumeCouponUse does that inside the order's
+// transaction.
+export const prepareCouponForOrder = async (code: string, subtotal: number) => {
+    const coupon = await prisma.coupon.findUnique({ where: { code: code.trim().toUpperCase() } });
+
+    if (!coupon) {
+        throw new AppError(400, "Invalid coupon code");
+    }
+
+    const mapped = mapCoupon(coupon);
+    assertCouponUsable(mapped, subtotal);
+
+    return {
+        couponId: mapped.id,
+        couponCode: mapped.code,
+        discountAmount: roundMoney(calculateDiscountAmount(mapped, subtotal) ?? 0),
+    };
+};
+
+// Recompute an order's coupon discount after an admin edits its items. The
+// coupon was valid when the order was placed, so dates/limits/minimum are not
+// re-checked — only the amount follows the new subtotal.
+export const recalculateCouponDiscount = async (couponId: string, subtotal: number) => {
+    const coupon = await prisma.coupon.findUnique({ where: { id: couponId } });
+    return coupon ? roundMoney(calculateDiscountAmount(mapCoupon(coupon), subtotal) ?? 0) : undefined;
+};
+
+type CouponTx = Pick<typeof prisma, "$executeRaw">;
+
+// Atomic "use one": succeeds only while under the usage limit, so two
+// customers racing for the last use can't both get it (check-then-increment
+// in two queries could). Call inside the order-creating transaction so a
+// failed order never burns a use.
+export const consumeCouponUse = async (tx: CouponTx, couponId: string) => {
+    const updated = await tx.$executeRaw`
+        UPDATE coupons SET usedCount = usedCount + 1
+        WHERE id = ${couponId} AND (usageLimit IS NULL OR usedCount < usageLimit)`;
+
+    if (updated === 0) {
+        throw new AppError(400, "Coupon usage limit reached");
+    }
+};
+
+// Give a use back when an order is cancelled (never below zero).
+export const releaseCouponUse = async (tx: CouponTx, couponId: string) => {
+    await tx.$executeRaw`UPDATE coupons SET usedCount = GREATEST(usedCount - 1, 0) WHERE id = ${couponId}`;
+};
+
 const createCoupon = async (payload: CreateCouponPayload) => {
     try {
         await ensureCouponCodeIsUnique(payload.code);

@@ -51,9 +51,49 @@ const isWithinWindow = (now: Date, start: Date | null, end: Date | null) => (
     (!start || start <= now) && (!end || end >= now)
 );
 
+// category id → that category and all of its ancestors. A campaign on a
+// parent category ("Mugs") applies to products in its subcategories
+// ("Mugs → Magic Mug") too. The category table is small, so it is read once.
+export type CategoryLineage = Map<string, Set<string>>;
+
+export const loadCategoryLineage = async (categoryIds: string[]): Promise<CategoryLineage> => {
+    const lineage: CategoryLineage = new Map();
+    if (!categoryIds.length) {
+        return lineage;
+    }
+
+    const categories = await prisma.category.findMany({ select: { id: true, parentId: true } });
+    const parentOf = new Map(categories.map((category) => [category.id, category.parentId]));
+
+    for (const categoryId of new Set(categoryIds)) {
+        const chain = new Set<string>();
+        let current: string | null | undefined = categoryId;
+        // `!chain.has` also stops on bad data (a parent cycle).
+        while (current && !chain.has(current)) {
+            chain.add(current);
+            current = parentOf.get(current);
+        }
+        lineage.set(categoryId, chain);
+    }
+
+    return lineage;
+};
+
+// Everything needed to price a set of products: the category lineage and the
+// active campaigns that target the products or any of their ancestor categories.
+export const loadPricingContext = async (products: Array<{ id: string; categoryId: string }>, now: Date) => {
+    const lineage = await loadCategoryLineage(products.map((product) => product.categoryId));
+    const allCategoryIds = Array.from(new Set([...lineage.values()].flatMap((chain) => [...chain])));
+    const campaigns = products.length
+        ? await loadActiveCampaigns(products.map((product) => product.id), allCategoryIds, now)
+        : [];
+
+    return { lineage, campaigns };
+};
+
 // Active campaign discounts (Discount table) that target any of these
 // products directly or through their category.
-export const loadActiveCampaigns = (productIds: string[], categoryIds: string[], now: Date) => prisma.discount.findMany({
+export const loadActiveCampaigns =(productIds: string[], categoryIds: string[], now: Date) => prisma.discount.findMany({
     where: {
         status: true,
         startDate: { lte: now },
@@ -76,7 +116,14 @@ export type ActiveCampaign = Awaited<ReturnType<typeof loadActiveCampaigns>>[num
 // The customer gets the single best price among: list price, sale price, the
 // product's own scheduled discount, and any active campaign. Discounts do not
 // stack, so the total can never fall below what the admin configured.
-export const calculateUnitPrice = (product: PricedProductInput, campaigns: ActiveCampaign[], now: Date) => {
+export const calculateUnitPrice = (
+    product: PricedProductInput,
+    campaigns: ActiveCampaign[],
+    now: Date,
+    lineage?: CategoryLineage,
+) => {
+    // Without a lineage (e.g. unit tests) only the product's own category counts.
+    const productCategories = lineage?.get(product.categoryId) ?? new Set([product.categoryId]);
     const listPrice = Number(product.price);
     const candidates: (number | undefined)[] = [listPrice];
 
@@ -101,7 +148,7 @@ export const calculateUnitPrice = (product: PricedProductInput, campaigns: Activ
 
     for (const campaign of campaigns) {
         const targetsProduct = campaign.products.some(({ productId }) => productId === product.id)
-            || campaign.categories.some(({ categoryId }) => categoryId === product.categoryId);
+            || campaign.categories.some(({ categoryId }) => productCategories.has(categoryId));
 
         if (targetsProduct) {
             candidates.push(applyDiscount(listPrice, {
@@ -202,15 +249,11 @@ export const attachFinalPrices = async <T extends PricedProductInput>(products: 
     }
 
     const now = new Date();
-    const campaigns = await loadActiveCampaigns(
-        products.map((product) => product.id),
-        Array.from(new Set(products.map((product) => product.categoryId))),
-        now,
-    );
+    const { lineage, campaigns } = await loadPricingContext(products, now);
 
     return products.map((product) => {
         const listPrice = Number(product.price);
-        const finalPrice = calculateUnitPrice(product, campaigns, now);
+        const finalPrice = calculateUnitPrice(product, campaigns, now, lineage);
 
         return {
             ...product,

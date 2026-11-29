@@ -42,7 +42,7 @@ type InventoryLogRecord = {
     createdAt: Date;
 };
 
-const stockStatuses: StockStatus[] = ["AVAILABLE", "LOW_STOCK", "OUT_OF_STOCK", "COMING_SOON"];
+const stockStatuses: StockStatus[] = ["AVAILABLE", "LOW_STOCK", "OUT_OF_STOCK", "COMING_SOON", "HIDDEN"];
 const inventoryLogTypes: InventoryLogType[] = ["INCREASE", "DECREASE", "ADJUSTMENT"];
 
 export const inventoryInclude = {
@@ -215,17 +215,18 @@ export const syncProductInventorySnapshot = async (
     requestedStatus?: StockStatus,
 ) => {
     try {
-        // COMING_SOON is an admin decision, not derived from quantity. Keep it
-        // unless the caller explicitly sets another status; otherwise a +1
-        // stock adjustment would flip it to AVAILABLE and make it orderable.
+        // COMING_SOON and HIDDEN are admin decisions, not derived from
+        // quantity. Keep them unless the caller explicitly sets another
+        // status; otherwise a +1 stock adjustment would flip the product to
+        // AVAILABLE and put it back on the storefront.
         let effectiveStatus = requestedStatus;
         if (typeof effectiveStatus === "undefined") {
             const current = await tx.product.findUnique({
                 where: { id: productId },
                 select: { stockStatus: true },
             });
-            if (current?.stockStatus === "COMING_SOON") {
-                effectiveStatus = "COMING_SOON";
+            if (current?.stockStatus === "COMING_SOON" || current?.stockStatus === "HIDDEN") {
+                effectiveStatus = current.stockStatus;
             }
         }
 

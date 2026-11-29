@@ -1,8 +1,15 @@
 import crypto from "node:crypto";
 import { prisma } from "../../lib/prisma";
+import { isStorefrontVisible } from "../product/product.validation";
 import { escapeHtml, getAdminNotificationEmail } from "../../utility/adminNotification";
 import { sendEmailSafely } from "../../utility/sendEmail";
-import { calculateUnitPrice, loadActiveCampaigns, roundMoney } from "../product/product.pricing";
+import { calculateUnitPrice, loadPricingContext, roundMoney } from "../product/product.pricing";
+import {
+    consumeCouponUse,
+    prepareCouponForOrder,
+    recalculateCouponDiscount,
+    releaseCouponUse,
+} from "../coupon/coupon.service";
 import { AppError } from "../../utility/AppError";
 import { buildPagination, buildPaginationMeta } from "../../utility/pagination";
 import { responseMessages } from "../../utility/responseMessages";
@@ -68,6 +75,10 @@ const sendNewOrderEmail = async (order: ReturnType<typeof mapOrder>) => {
         "Items:",
         ...order.items.map((item) => `- ${item.productName} x ${item.quantity} @ ${formatTaka(item.unitPrice)} = ${formatTaka(item.subtotal)}`),
         "",
+        ...(order.couponCode ? [
+            `Subtotal: ${formatTaka(order.subtotal)}`,
+            `Coupon ${order.couponCode}: -${formatTaka(order.discountAmount)}`,
+        ] : []),
         `Estimated total: ${formatTaka(order.estimatedTotal)}`,
         ...(order.message ? ["", "Message:", order.message] : []),
     ].join("\n");
@@ -94,6 +105,10 @@ const sendNewOrderEmail = async (order: ReturnType<typeof mapOrder>) => {
         "<table cellpadding=\"6\" border=\"1\" style=\"border-collapse:collapse\">",
         "<tr><th align=\"left\">Product</th><th>Qty</th><th>Unit price</th><th>Subtotal</th></tr>",
         itemRows,
+        ...(order.couponCode ? [
+            `<tr><td colspan="3" align="right">Subtotal</td><td align="right">${escapeHtml(formatTaka(order.subtotal))}</td></tr>`,
+            `<tr><td colspan="3" align="right">Coupon ${escapeHtml(order.couponCode)}</td><td align="right">-${escapeHtml(formatTaka(order.discountAmount))}</td></tr>`,
+        ] : []),
         `<tr><td colspan="3" align="right"><strong>Estimated total</strong></td><td align="right"><strong>${escapeHtml(formatTaka(order.estimatedTotal))}</strong></td></tr>`,
         "</table>",
         ...(order.message ? ["<h3>Message</h3>", `<p>${escapeHtml(order.message).replace(/\n/g, "<br>")}</p>`] : []),
@@ -144,6 +159,38 @@ export const assertStatusTransition = (from: OrderStatus, to: OrderStatus) => {
 
 const lockedForEditing: OrderStatus[] = ["COMPLETED", "CANCELLED"];
 
+const getOrderCouponState = async (id: string) => {
+    const row = await prisma.orderRequest.findUnique({
+        where: { id },
+        select: { couponId: true, discountAmount: true },
+    });
+
+    return {
+        couponId: row?.couponId ?? null,
+        discountAmount: row?.discountAmount === null || typeof row?.discountAmount === "undefined" ? null : Number(row.discountAmount),
+    };
+};
+
+// A cancelled order gives its coupon use back; reopening it (CANCELLED →
+// PENDING) takes the use again. Reopening is not blocked by the usage limit:
+// the coupon was legitimately used by this order in the first place.
+const syncCouponUseOnStatusChange = async (
+    tx: Parameters<typeof releaseCouponUse>[0],
+    couponId: string | null,
+    from: OrderStatus,
+    to: OrderStatus,
+) => {
+    if (!couponId || from === to) {
+        return;
+    }
+
+    if (to === "CANCELLED") {
+        await releaseCouponUse(tx, couponId);
+    } else if (from === "CANCELLED") {
+        await tx.$executeRaw`UPDATE coupons SET usedCount = usedCount + 1 WHERE id = ${couponId}`;
+    }
+};
+
 const orderProductSelect = {
     id: true,
     name: true,
@@ -167,7 +214,7 @@ const loadOrderProducts = (productIds: string[]) => prisma.product.findMany({
 });
 
 const assertOrderableByCustomer = (product: OrderProduct, quantity: number) => {
-    if (product.status !== "PUBLISHED") {
+    if (!isStorefrontVisible(product)) {
         // Same message as a missing product: don't reveal drafts exist.
         throw new AppError(404, "One or more ordered products were not found");
     }
@@ -189,8 +236,8 @@ const prepareOrderItems = async (items: OrderItemInput[], context: OrderContext)
         const productIds = Array.from(new Set(items.flatMap((item) => item.productId ? [item.productId] : [])));
         const products = productIds.length ? await loadOrderProducts(productIds) : [];
         const productById = new Map(products.map((product) => [product.id, product]));
-        const categoryIds = Array.from(new Set(products.map((product) => product.categoryId)));
-        const campaigns = products.length ? await loadActiveCampaigns(productIds, categoryIds, now) : [];
+        // Same pricing as the catalog, incl. parent-category campaigns.
+        const { lineage, campaigns } = await loadPricingContext(products, now);
 
         // Stock is checked against the total quantity per product, so the same
         // product split across several lines can't exceed what's available.
@@ -223,7 +270,7 @@ const prepareOrderItems = async (items: OrderItemInput[], context: OrderContext)
                 const unitPrice = roundMoney(
                     adminPrice
                     ?? context.existingPrices?.get(product.id)
-                    ?? calculateUnitPrice(product, campaigns, now),
+                    ?? calculateUnitPrice(product, campaigns, now, lineage),
                 );
 
                 preparedItems.push({
@@ -282,29 +329,47 @@ const calculateEstimatedTotal = (items: PreparedOrderItem[]) => {
 const createOrder = async (payload: CreateOrderPayload, context: OrderContext = { isAdmin: false }) => {
     try {
         const items = await prepareOrderItems(payload.items, context);
-        const estimatedTotal = calculateEstimatedTotal(items);
+        const subtotal = calculateEstimatedTotal(items);
 
-        const createWithOrderNumber = (orderNumber: string) => prisma.orderRequest.create({
-            data: {
-                orderNumber,
-                customerName: payload.customerName.trim(),
-                phone: payload.phone.trim(),
-                email: payload.email?.trim() || null,
-                address: payload.address.trim(),
-                message: payload.message?.trim() || null,
-                channel: payload.channel,
-                estimatedTotal,
-                items: {
-                    create: items.map((item) => ({
-                        productId: item.productId,
-                        productName: item.productName,
-                        unitPrice: item.unitPrice,
-                        quantity: item.quantity,
-                        subtotal: item.subtotal,
-                    })),
+        // Coupon: validated against the server-computed subtotal (never a
+        // client total), then its use is consumed atomically in the same
+        // transaction that creates the order.
+        const coupon = payload.couponCode
+            ? await prepareCouponForOrder(payload.couponCode, subtotal)
+            : undefined;
+        const discountAmount = coupon?.discountAmount ?? 0;
+        const estimatedTotal = roundMoney(subtotal - discountAmount);
+
+        const createWithOrderNumber = (orderNumber: string) => prisma.$transaction(async (tx) => {
+            if (coupon) {
+                await consumeCouponUse(tx, coupon.couponId);
+            }
+
+            return tx.orderRequest.create({
+                data: {
+                    orderNumber,
+                    customerName: payload.customerName.trim(),
+                    phone: payload.phone.trim(),
+                    email: payload.email?.trim() || null,
+                    address: payload.address.trim(),
+                    message: payload.message?.trim() || null,
+                    channel: payload.channel,
+                    subtotal,
+                    discountAmount: coupon ? discountAmount : null,
+                    estimatedTotal,
+                    ...(coupon ? { couponCode: coupon.couponCode, couponId: coupon.couponId } : {}),
+                    items: {
+                        create: items.map((item) => ({
+                            productId: item.productId,
+                            productName: item.productName,
+                            unitPrice: item.unitPrice,
+                            quantity: item.quantity,
+                            subtotal: item.subtotal,
+                        })),
+                    },
                 },
-            },
-            include: orderInclude,
+                include: orderInclude,
+            });
         });
 
         for (let attempt = 1; ; attempt += 1) {
@@ -417,15 +482,30 @@ const updateOrder = async (id: string, payload: UpdateOrderPayload) => {
             ? undefined
             // updateOrder is an admin-only route.
             : await prepareOrderItems(payload.items, { isAdmin: true, existingPrices });
-        const estimatedTotal = preparedItems
-            ? calculateEstimatedTotal(preparedItems)
-            : payload.estimatedTotal;
+
+        const couponState = await getOrderCouponState(id);
+
+        // New items → new subtotal; a coupon on the order is re-applied to it.
+        let totals: { subtotal: number; discountAmount: number | null; estimatedTotal: number } | undefined;
+        if (preparedItems) {
+            const subtotal = calculateEstimatedTotal(preparedItems);
+            const discountAmount = couponState.couponId
+                ? await recalculateCouponDiscount(couponState.couponId, subtotal)
+                    ?? Math.min(couponState.discountAmount ?? 0, subtotal) // coupon since deleted: keep its amount
+                : couponState.discountAmount === null ? null : Math.min(couponState.discountAmount, subtotal);
+            totals = { subtotal, discountAmount, estimatedTotal: roundMoney(subtotal - (discountAmount ?? 0)) };
+        }
+        const estimatedTotal = totals ? totals.estimatedTotal : payload.estimatedTotal;
 
         const order = await prisma.$transaction(async (tx) => {
             if (preparedItems) {
                 await tx.orderItem.deleteMany({
                     where: { orderRequestId: id },
                 });
+            }
+
+            if (typeof payload.status !== "undefined") {
+                await syncCouponUseOnStatusChange(tx, couponState.couponId, existingOrder.status, payload.status);
             }
 
             return tx.orderRequest.update({
@@ -440,6 +520,7 @@ const updateOrder = async (id: string, payload: UpdateOrderPayload) => {
                     ...(typeof payload.status !== "undefined" ? { status: payload.status } : {}),
                     ...(typeof payload.adminNote !== "undefined" ? { adminNote: payload.adminNote?.trim() || null } : {}),
                     ...(typeof estimatedTotal !== "undefined" ? { estimatedTotal } : {}),
+                    ...(totals ? { subtotal: totals.subtotal, discountAmount: totals.discountAmount } : {}),
                     ...(preparedItems ? {
                         items: {
                             create: preparedItems.map((item) => ({
@@ -466,14 +547,19 @@ const updateOrderStatus = async (id: string, payload: UpdateOrderStatusPayload) 
     try {
         const existingOrder = await getOrderById(id);
         assertStatusTransition(existingOrder.status, payload.status);
+        const { couponId } = await getOrderCouponState(id);
 
-        const order = await prisma.orderRequest.update({
-            where: { id },
-            data: {
-                status: payload.status,
-                ...(typeof payload.adminNote !== "undefined" ? { adminNote: payload.adminNote?.trim() || null } : {}),
-            },
-            include: orderInclude,
+        const order = await prisma.$transaction(async (tx) => {
+            await syncCouponUseOnStatusChange(tx, couponId, existingOrder.status, payload.status);
+
+            return tx.orderRequest.update({
+                where: { id },
+                data: {
+                    status: payload.status,
+                    ...(typeof payload.adminNote !== "undefined" ? { adminNote: payload.adminNote?.trim() || null } : {}),
+                },
+                include: orderInclude,
+            });
         });
 
         return mapOrder(order);

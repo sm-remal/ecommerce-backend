@@ -67,9 +67,15 @@ const createOrderSchema = z.object({
     message: z.string().trim().optional(),
     channel: z.enum(orderSources),
     items: z.array(orderItemSchema).min(1).max(50),
+    // Optional coupon; an empty field from the form means "no coupon".
+    couponCode: z.preprocess(
+        (value) => typeof value === "string" && value.trim() === "" ? undefined : value,
+        z.string().trim().min(2).max(80).optional(),
+    ),
 });
 
-const updateOrderSchema = createOrderSchema.partial().extend({
+// A coupon is applied once, when the order is placed; it is not changed later.
+const updateOrderSchema = createOrderSchema.omit({ couponCode: true }).partial().extend({
     email: z.union([z.string().trim().email(), z.null()]).optional(),
     status: z.enum(orderStatuses).optional(),
     adminNote: z.union([z.string().trim(), z.null()]).optional(),
@@ -109,6 +115,7 @@ export const parseCreateOrderPayload = (payload: unknown): CreateOrderPayload =>
             })),
             ...(typeof parsed.email !== "undefined" ? { email: parsed.email } : {}),
             ...(typeof parsed.message !== "undefined" ? { message: parsed.message } : {}),
+            ...(typeof parsed.couponCode !== "undefined" ? { couponCode: parsed.couponCode } : {}),
         };
     } catch (error) {
         if (error instanceof z.ZodError) {
@@ -214,6 +221,9 @@ export const mapOrder = (order: OrderRecord | any): OrderRequestItem => ({
     message: order.message,
     channel: order.channel,
     status: order.status,
+    subtotal: order.subtotal === null || typeof order.subtotal === "undefined" ? null : Number(order.subtotal),
+    discountAmount: order.discountAmount === null || typeof order.discountAmount === "undefined" ? null : Number(order.discountAmount),
+    couponCode: order.couponCode ?? null,
     estimatedTotal: order.estimatedTotal === null ? null : Number(order.estimatedTotal),
     adminNote: order.adminNote,
     createdAt: order.createdAt,

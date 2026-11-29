@@ -103,7 +103,7 @@ type ProductRecord = {
 };
 
 const productStatuses: ProductStatus[] = ["DRAFT", "PUBLISHED", "ARCHIVED"];
-const stockStatuses: StockStatus[] = ["AVAILABLE", "LOW_STOCK", "OUT_OF_STOCK", "COMING_SOON"];
+const stockStatuses: StockStatus[] = ["AVAILABLE", "LOW_STOCK", "OUT_OF_STOCK", "COMING_SOON", "HIDDEN"];
 const discountTypes = ["PERCENTAGE", "FIXED"] as const;
 const sortValues: ProductSortBy[] = ["newest", "oldest", "price_low", "price_high", "name_asc", "name_desc"];
 
@@ -167,8 +167,9 @@ export const calculateStockStatus = (
     lowStockThreshold: number,
     requestedStatus?: StockStatus,
 ): StockStatus => {
-    if (requestedStatus === "COMING_SOON") {
-        return "COMING_SOON";
+    // Admin-set states, not derived from quantity.
+    if (requestedStatus === "COMING_SOON" || requestedStatus === "HIDDEN") {
+        return requestedStatus;
     }
 
     if (stock <= 0) {
@@ -182,10 +183,24 @@ export const calculateStockStatus = (
     return "AVAILABLE";
 };
 
+// What the storefront may show: published AND not admin-hidden. Use these
+// everywhere a guest can reach a product (lists, detail, search, related,
+// wishlist, reviews, orders) so a HIDDEN product can't leak through any path.
+export const STOREFRONT_PRODUCT_WHERE = {
+    status: "PUBLISHED",
+    stockStatus: { not: "HIDDEN" },
+} as const;
+
+export const isStorefrontVisible = (product: { status: string; stockStatus: string }) => (
+    product.status === "PUBLISHED" && product.stockStatus !== "HIDDEN"
+);
+
 export const buildProductWhereClause = (filters: ProductListFilters) => {
     const where: Record<string, unknown> = {};
 
-    if (filters.status) {
+    if (filters.storefrontOnly) {
+        Object.assign(where, STOREFRONT_PRODUCT_WHERE);
+    } else if (filters.status) {
         where.status = filters.status;
     }
 
@@ -198,7 +213,11 @@ export const buildProductWhereClause = (filters: ProductListFilters) => {
     }
 
     if (filters.stockStatus) {
-        where.stockStatus = filters.stockStatus;
+        // A guest asking for HIDDEN gets nothing (`in: []` matches no row)
+        // instead of overriding the storefront's "not HIDDEN" rule.
+        where.stockStatus = filters.storefrontOnly && filters.stockStatus === "HIDDEN"
+            ? { in: [] }
+            : filters.stockStatus;
     }
 
     if (typeof filters.isFeatured !== "undefined") {

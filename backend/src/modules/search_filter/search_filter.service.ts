@@ -4,6 +4,7 @@ import {
     buildProductOrderBy,
     mapProduct,
     productInclude,
+    STOREFRONT_PRODUCT_WHERE,
     toPublicProduct,
 } from "../product/product.validation";
 import { attachFinalPrices, needsEffectivePriceQuery, orderByIds, rankByEffectivePrice } from "../product/product.pricing";
@@ -14,8 +15,6 @@ import type {
     SearchFilterResult,
     SearchSuggestion,
 } from "./search_filter.interface";
-
-const defaultPublicStatus = "PUBLISHED";
 
 const buildSearchPagination = (filters: SearchFilterQuery) => {
     const page = Math.max(Number(filters.page || 1), 1);
@@ -31,9 +30,9 @@ const buildSearchPagination = (filters: SearchFilterQuery) => {
 const buildSearchFilterWhereClause = async (filters: SearchFilterQuery): Promise<Prisma.ProductWhereInput> => {
     try {
         const where: Prisma.ProductWhereInput = {
-            // Public storefront search: always PUBLISHED, never honour a
-            // client-supplied status (admins use /api/v1/products instead).
-            status: defaultPublicStatus,
+            // Public storefront search: always PUBLISHED and not HIDDEN, never
+            // a client-supplied status (admins use /api/v1/products instead).
+            ...STOREFRONT_PRODUCT_WHERE,
             // Products of a hidden/draft category must not leak through search.
             AND: [{ category: { status: "ACTIVE" } }],
         };
@@ -55,7 +54,8 @@ const buildSearchFilterWhereClause = async (filters: SearchFilterQuery): Promise
         }
 
         if (filters.stockStatus) {
-            where.stockStatus = filters.stockStatus;
+            // Asking for HIDDEN must not override the "not HIDDEN" rule.
+            where.stockStatus = filters.stockStatus === "HIDDEN" ? { in: [] } : filters.stockStatus;
         }
 
         if (typeof filters.isFeatured !== "undefined") {
@@ -105,7 +105,17 @@ const buildSearchFilterWhereClause = async (filters: SearchFilterQuery): Promise
                     ],
                 },
                 { discountProducts: { some: { discount: activeCampaign } } },
-                { category: { discountCategories: { some: { discount: activeCampaign } } } },
+                // Campaign on the product's category or a parent/grandparent
+                // (same rule as finalPrice; covers 3 levels of nesting).
+                {
+                    category: {
+                        OR: [
+                            { discountCategories: { some: { discount: activeCampaign } } },
+                            { parent: { discountCategories: { some: { discount: activeCampaign } } } },
+                            { parent: { parent: { discountCategories: { some: { discount: activeCampaign } } } } },
+                        ],
+                    },
+                },
             ];
         }
 
@@ -224,7 +234,7 @@ const getSearchSuggestions = async (query: { search?: string; limit: number }): 
         const [products, categories, brands, tags] = await Promise.all([
             prisma.product.findMany({
                 where: {
-                    status: defaultPublicStatus,
+                    ...STOREFRONT_PRODUCT_WHERE,
                     ...(searchWhere ? {
                         OR: [
                             { name: searchWhere },
@@ -334,7 +344,7 @@ const getFilterOptions = async (): Promise<SearchFilterOptions> => {
                     _count: {
                         select: {
                             products: {
-                                where: { status: defaultPublicStatus },
+                                where: STOREFRONT_PRODUCT_WHERE,
                             },
                         },
                     },
@@ -354,7 +364,7 @@ const getFilterOptions = async (): Promise<SearchFilterOptions> => {
                     _count: {
                         select: {
                             products: {
-                                where: { status: defaultPublicStatus },
+                                where: STOREFRONT_PRODUCT_WHERE,
                             },
                         },
                     },
@@ -373,7 +383,7 @@ const getFilterOptions = async (): Promise<SearchFilterOptions> => {
                 orderBy: { name: "asc" },
             }),
             prisma.product.aggregate({
-                where: { status: defaultPublicStatus },
+                where: STOREFRONT_PRODUCT_WHERE,
                 _min: { price: true },
                 _max: { price: true },
             }),

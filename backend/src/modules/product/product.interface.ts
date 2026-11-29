@@ -1,6 +1,6 @@
 export type ProductStatus = "DRAFT" | "PUBLISHED" | "ARCHIVED";
 
-export type StockStatus = "AVAILABLE" | "LOW_STOCK" | "OUT_OF_STOCK" | "COMING_SOON";
+export type StockStatus = "AVAILABLE" | "LOW_STOCK" | "OUT_OF_STOCK" | "COMING_SOON" | "HIDDEN";
 
 export type DiscountType = "PERCENTAGE" | "FIXED";
 
@@ -95,6 +95,8 @@ export type ProductListFilters = {
     sortBy?: ProductSortBy;
     page?: number;
     limit?: number;
+    // Guests: only published, non-HIDDEN products (status filter ignored).
+    storefrontOnly?: boolean;
 };
 
 export type ProductListResponse = {

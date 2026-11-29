@@ -16,6 +16,13 @@ describe("search-filter boolean query params", () => {
         assert.equal(parseSearchFilterQuery({ isFeatured: "1" }).isFeatured, true);
     });
 
+    it("accepts its own output (the route parses the query, then the controller parses it again)", () => {
+        const once = parseSearchFilterQuery({ isFeatured: "true", hasDiscount: "false" });
+        const twice = parseSearchFilterQuery(once);
+        assert.equal(twice.isFeatured, true);
+        assert.equal(twice.hasDiscount, false);
+    });
+
     it("leaves an omitted param unset (no filter)", () => {
         assert.equal("isFeatured" in parseSearchFilterQuery({}), false);
     });

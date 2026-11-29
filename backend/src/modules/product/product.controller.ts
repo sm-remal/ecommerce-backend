@@ -8,6 +8,7 @@ import {
     parseProductStatus,
     parseSortBy,
     parseStockStatus,
+    isStorefrontVisible,
     toPublicProduct,
 } from "./product.validation";
 import { responseMessages } from "../../utility/responseMessages";
@@ -18,13 +19,13 @@ import type { ProductItem, ProductListFilters } from "./product.interface";
 import { ProductService } from "./product.service";
 import { attachFinalPrice, attachFinalPrices } from "./product.pricing";
 
-// Guests must not learn that a draft/archived product exists, so respond 404.
+// Guests must not learn that a draft/archived/HIDDEN product exists → 404.
 const ensureVisibleToRequester = (req: AuthenticatedRequest, product: ProductItem) => {
     if (isAdminRequest(req)) {
         return product;
     }
 
-    if (product.status !== "PUBLISHED") {
+    if (!isStorefrontVisible(product)) {
         throw new AppError(404, responseMessages.common.notFound);
     }
 
@@ -73,7 +74,7 @@ const getProducts = asyncHandler(async (req: AuthenticatedRequest, res: Response
     if (isAdmin) {
         if (status) filters.status = status;
     } else {
-        filters.status = "PUBLISHED";
+        filters.storefrontOnly = true;
     }
     if (stockStatus) filters.stockStatus = stockStatus;
     if (sortBy) filters.sortBy = sortBy;

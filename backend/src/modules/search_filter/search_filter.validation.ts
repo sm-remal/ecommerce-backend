@@ -3,8 +3,10 @@ import { AppError } from "../../utility/AppError";
 import type { SearchFilterQuery } from "./search_filter.interface";
 
 const productStatuses = ["DRAFT", "PUBLISHED", "ARCHIVED"] as const;
-const stockStatuses = ["AVAILABLE", "LOW_STOCK", "OUT_OF_STOCK", "COMING_SOON"] as const;
+const stockStatuses = ["AVAILABLE", "LOW_STOCK", "OUT_OF_STOCK", "COMING_SOON", "HIDDEN"] as const;
 const sortValues = ["newest", "oldest", "price_low", "price_high", "name_asc", "name_desc", "discount"] as const;
+
+const queryBoolean = z.union([z.boolean(), z.stringbool()]).optional();
 
 const searchFilterQuerySchema = z.object({
     search: z.string().trim().optional(),
@@ -17,14 +19,16 @@ const searchFilterQuerySchema = z.object({
     stockStatus: z.enum(stockStatuses).optional(),
     minPrice: z.coerce.number().nonnegative().optional(),
     maxPrice: z.coerce.number().nonnegative().optional(),
-    // z.stringbool(), not z.coerce.boolean(): coerce runs Boolean("false"),
-    // which is true, so ?isFeatured=false used to return only featured
-    // products. stringbool reads "true"/"false"/"1"/"0"/"yes"/"no" correctly
-    // and rejects anything else with 400.
-    hasDiscount: z.stringbool().optional(),
-    isFeatured: z.stringbool().optional(),
-    isTrending: z.stringbool().optional(),
-    isNewArrival: z.stringbool().optional(),
+    // Not z.coerce.boolean(): it runs Boolean("false"), which is true, so
+    // ?isFeatured=false used to return only featured products. stringbool
+    // reads "true"/"false"/"1"/"0"/"yes"/"no" and rejects anything else.
+    // A real boolean is accepted too: the query is parsed twice (route
+    // validateRequest replaces req.query with the parsed values, then the
+    // controller parses again), so the second pass sees `true`, not "true".
+    hasDiscount: queryBoolean,
+    isFeatured: queryBoolean,
+    isTrending: queryBoolean,
+    isNewArrival: queryBoolean,
     sortBy: z.enum(sortValues).optional(),
     page: z.coerce.number().int().positive().optional(),
     limit: z.coerce.number().int().positive().max(100).optional(),

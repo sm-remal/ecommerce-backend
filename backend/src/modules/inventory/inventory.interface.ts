@@ -1,6 +1,6 @@
 export type InventoryLogType = "INCREASE" | "DECREASE" | "ADJUSTMENT";
 
-export type StockStatus = "AVAILABLE" | "LOW_STOCK" | "OUT_OF_STOCK" | "COMING_SOON";
+export type StockStatus = "AVAILABLE" | "LOW_STOCK" | "OUT_OF_STOCK" | "COMING_SOON" | "HIDDEN";
 
 export type InventoryItem = {
     id: string;

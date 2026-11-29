@@ -39,6 +39,7 @@ export type DashboardOverview = {
         lowStockProducts: number;
         outOfStockProducts: number;
         comingSoonProducts: number;
+        hiddenProducts: number;
     };
     productSnapshot: {
         publishedProducts: number;

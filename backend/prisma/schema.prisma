@@ -39,6 +39,10 @@ enum StockStatus {
   LOW_STOCK
   OUT_OF_STOCK
   COMING_SOON
+  // Admin-set: a published product temporarily taken off the storefront
+  // (e.g. seasonal). Like COMING_SOON it survives stock changes; unlike
+  // DRAFT it keeps its URL, SEO and stats and can be switched back instantly.
+  HIDDEN
 }
 
 enum DiscountType {
@@ -499,6 +503,8 @@ model Coupon {
   createdAt         DateTime     @default(now())
   updatedAt         DateTime     @updatedAt
 
+  orders OrderRequest[]
+
   @@index([status, startDate, endDate])
   @@map("coupons")
 }
@@ -571,7 +577,15 @@ model OrderRequest {
   message        String?     @db.Text
   channel        OrderSource
   status         OrderStatus @default(PENDING)
+  // subtotal = sum of item subtotals; discountAmount = coupon discount;
+  // estimatedTotal = subtotal - discountAmount (what the customer pays).
+  subtotal       Decimal?    @db.Decimal(10, 2)
+  discountAmount Decimal?    @db.Decimal(10, 2)
   estimatedTotal Decimal?    @db.Decimal(10, 2)
+  // Code snapshot survives coupon deletion; couponId links to the live row.
+  couponCode     String?     @db.VarChar(80)
+  couponId       String?
+  coupon         Coupon?     @relation(fields: [couponId], references: [id], onDelete: SetNull)
   adminNote      String?     @db.Text
   createdAt      DateTime    @default(now())
   updatedAt      DateTime    @updatedAt
@@ -580,6 +594,7 @@ model OrderRequest {
 
   @@index([status, createdAt])
   @@index([phone])
+  @@index([couponId])
   @@map("order_requests")
 }
 
