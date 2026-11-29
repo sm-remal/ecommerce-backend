@@ -261,7 +261,23 @@ const prepareOrderItems = async (items: OrderItemInput[], context: OrderContext)
     }
 };
 
-const calculateEstimatedTotal = (items: PreparedOrderItem[]) => roundMoney(items.reduce((total, item) => total + item.subtotal, 0));
+// unitPrice/subtotal/estimatedTotal are DECIMAL(10,2): anything above
+// 99,999,999.99 makes MySQL reject the insert, which surfaced as a 500.
+const MAX_STORABLE_AMOUNT = 99_999_999.99;
+
+const calculateEstimatedTotal = (items: PreparedOrderItem[]) => {
+    const tooLarge = items.find((item) => item.subtotal > MAX_STORABLE_AMOUNT);
+    if (tooLarge) {
+        throw new AppError(400, `Line total for "${tooLarge.productName}" is too large. Reduce the quantity or price.`);
+    }
+
+    const total = roundMoney(items.reduce((sum, item) => sum + item.subtotal, 0));
+    if (total > MAX_STORABLE_AMOUNT) {
+        throw new AppError(400, "Order total is too large. Split it into smaller orders.");
+    }
+
+    return total;
+};
 
 const createOrder = async (payload: CreateOrderPayload, context: OrderContext = { isAdmin: false }) => {
     try {

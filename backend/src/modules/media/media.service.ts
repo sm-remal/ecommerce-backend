@@ -45,24 +45,39 @@ const createMedia = async (payload: CreateMediaPayload, userId?: string) => {
     }
 };
 
-const uploadMedia = async (payload: UploadMediaPayload, userId?: string) => {
+// Two ways in:
+// - multipart/form-data with a `file` field (preferred; up to 5 MB, verified
+//   as an image by the upload middleware), or
+// - legacy JSON `{ file: "<data URI or URL>" }`, limited by the 1 MB JSON body.
+// Images are converted to optimized WebP by Cloudinary either way.
+const uploadMedia = async (payload: Partial<UploadMediaPayload>, userId?: string, uploadedFile?: Express.Multer.File) => {
     try {
-        validateUploadMediaPayload(payload);
+        if (!uploadedFile) {
+            validateUploadMediaPayload(payload as UploadMediaPayload);
+        } else if (payload.folder && payload.folder.length > 120) {
+            throw new AppError(400, "Folder must be 120 characters or less");
+        }
         await ensureMediaUploaderExists(userId);
 
+        const type = uploadedFile ? "IMAGE" : payload.type ?? "IMAGE";
+        const requestedFileName = payload.fileName?.trim() || uploadedFile?.originalname;
+
         const uploaded = await uploadToCloudinary({
-            file: payload.file.trim(),
-            resourceType: getCloudinaryResourceType(payload.type),
+            file: uploadedFile
+                ? { buffer: uploadedFile.buffer, mimeType: uploadedFile.mimetype, fileName: uploadedFile.originalname || "upload" }
+                : payload.file!.trim(),
+            resourceType: getCloudinaryResourceType(type),
+            optimizeImage: type === "IMAGE",
             ...(payload.folder?.trim() ? { folder: payload.folder.trim() } : {}),
-            ...(payload.fileName?.trim() ? { fileName: payload.fileName.trim() } : {}),
+            ...(requestedFileName ? { fileName: requestedFileName } : {}),
         });
 
-        const fileName = payload.fileName || uploaded.originalFilename || undefined;
+        const fileName = requestedFileName || uploaded.originalFilename || undefined;
         const media = await prisma.media.create({
             data: buildCreateMediaData({
                 url: uploaded.secureUrl,
                 publicId: uploaded.publicId,
-                type: payload.type ?? "IMAGE",
+                type,
                 size: uploaded.bytes,
                 ...(fileName ? { fileName } : {}),
             }, userId || null),

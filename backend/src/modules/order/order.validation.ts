@@ -73,7 +73,7 @@ const updateOrderSchema = createOrderSchema.partial().extend({
     email: z.union([z.string().trim().email(), z.null()]).optional(),
     status: z.enum(orderStatuses).optional(),
     adminNote: z.union([z.string().trim(), z.null()]).optional(),
-    estimatedTotal: z.union([z.coerce.number().nonnegative(), z.null()]).optional(),
+    estimatedTotal: z.union([z.coerce.number().nonnegative().max(99_999_999.99), z.null()]).optional(),
 });
 
 const updateOrderStatusSchema = z.object({

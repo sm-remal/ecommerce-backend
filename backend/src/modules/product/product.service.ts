@@ -378,9 +378,8 @@ const deleteProduct = async (id: string) => {
             select: {
                 id: true,
                 name: true,
-                orderItems: {
-                    select: { id: true },
-                    take: 1,
+                _count: {
+                    select: { orderItems: true, reviews: true, inventoryLogs: true },
                 },
             },
         });
@@ -389,7 +388,13 @@ const deleteProduct = async (id: string) => {
             throw new AppError(404, responseMessages.common.notFound);
         }
 
-        if (existingProduct.orderItems.length > 0) {
+        // A hard delete cascades to reviews and inventory logs (schema:
+        // onDelete: Cascade), silently erasing customer reviews and the stock
+        // audit trail. Anything with history is archived instead (hidden from
+        // the storefront, restorable); only a product with no history at all —
+        // e.g. created by mistake — is really deleted.
+        const { orderItems, reviews, inventoryLogs } = existingProduct._count;
+        if (orderItems > 0 || reviews > 0 || inventoryLogs > 0) {
             const archivedProduct = await prisma.product.update({
                 where: { id },
                 data: { status: "ARCHIVED" },

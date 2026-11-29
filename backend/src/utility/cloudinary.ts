@@ -5,10 +5,11 @@ import { AppError } from "./AppError";
 type CloudinaryResourceType = "image" | "video" | "raw" | "auto";
 
 type CloudinaryUploadOptions = {
-    file: string;
+    file: string | { buffer: Buffer; mimeType: string; fileName: string };
     folder?: string;
     fileName?: string;
     resourceType?: CloudinaryResourceType;
+    optimizeImage?: boolean;
 };
 
 type CloudinaryUploadResult = {
@@ -85,14 +86,28 @@ export const uploadToCloudinary = async (options: CloudinaryUploadOptions): Prom
     // the signature; public_id was sent unsigned, so uploads with a file name
     // were always rejected with "Invalid Signature".
     const publicId = options.fileName ? toPublicId(options.fileName) : undefined;
+    // README "Image Optimization": store images as WebP, at most 2000 px on
+    // the long side, with Cloudinary's automatic quality — a 5 MB phone photo
+    // typically ends up around 200-400 KB. Applied once at upload ("incoming
+    // transformation"), so every URL served afterwards is already small.
+    const optimization = options.optimizeImage
+        ? { format: "webp", transformation: "c_limit,w_2000,h_2000/q_auto:good" }
+        : {};
     const signature = signParams({
         folder,
         timestamp,
         ...(publicId ? { public_id: publicId } : {}),
+        ...optimization,
     }, cloudinary.apiSecret);
     const formData = new FormData();
 
-    formData.append("file", options.file);
+    // A Buffer (multipart upload) is sent as a real file part; a string is a
+    // data URI or remote URL (legacy JSON upload).
+    if (typeof options.file === "string") {
+        formData.append("file", options.file);
+    } else {
+        formData.append("file", new Blob([new Uint8Array(options.file.buffer)], { type: options.file.mimeType }), options.file.fileName);
+    }
     formData.append("api_key", cloudinary.apiKey);
     formData.append("timestamp", String(timestamp));
     formData.append("signature", signature);
@@ -100,6 +115,10 @@ export const uploadToCloudinary = async (options: CloudinaryUploadOptions): Prom
 
     if (publicId) {
         formData.append("public_id", publicId);
+    }
+
+    for (const [key, value] of Object.entries(optimization)) {
+        formData.append(key, value);
     }
 
     const response = await fetch(`https://api.cloudinary.com/v1_1/${cloudinary.cloudName}/${resourceType}/upload`, {

@@ -6,6 +6,7 @@ import {
     buildCreateBannerData,
     buildUpdateBannerData,
     mapBanner,
+    parseDateValue,
     validateBannerPayload,
 } from "./banner.validation";
 import { responseMessages } from "../../utility/responseMessages";
@@ -74,11 +75,20 @@ const updateBanner = async (id: string, payload: UpdateBannerPayload) => {
 
         const existingBanner = await prisma.banner.findUnique({
             where: { id },
-            select: { id: true },
+            select: { id: true, startAt: true, expiryAt: true },
         });
 
         if (!existingBanner) {
             throw new AppError(404, responseMessages.common.notFound);
+        }
+
+        // Check the dates the banner will actually have after this PATCH: a
+        // payload with only expiryAt was compared to nothing, so an expiry
+        // before the stored start date slipped through and the banner never showed.
+        const nextStartAt = typeof payload.startAt !== "undefined" ? parseDateValue(payload.startAt) : existingBanner.startAt;
+        const nextExpiryAt = typeof payload.expiryAt !== "undefined" ? parseDateValue(payload.expiryAt) : existingBanner.expiryAt;
+        if (nextStartAt && nextExpiryAt && nextExpiryAt < nextStartAt) {
+            throw new AppError(400, "Banner expiry date must be after start date");
         }
 
         const banner = await prisma.banner.update({

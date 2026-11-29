@@ -28,6 +28,12 @@ if (testDatabaseUrl && !skipReason) {
         APP_URL: "",
         REDIS_URL: "",
         SMTP_HOST: "",
+        // Fake Cloudinary account: requests to api.cloudinary.com are
+        // intercepted below and never leave the machine.
+        CLOUDINARY_CLOUD_NAME: "test-cloud",
+        CLOUDINARY_API_KEY: "test-key",
+        CLOUDINARY_API_SECRET: "test-secret",
+        CLOUDINARY_FOLDER: "test-folder",
         JWT_ACCESS_SECRETE: process.env.JWT_ACCESS_SECRETE || "integration-access-secret-at-least-32-chars",
         JWT_REFRESH_SECRETE: process.env.JWT_REFRESH_SECRETE || "integration-refresh-secret-at-least-32-chars",
     });
@@ -242,6 +248,115 @@ describe("API integration (real MySQL)", { skip: skipReason }, () => {
         const after = await prisma.product.findUniqueOrThrow({ where: { id: mirrorId }, select: { stock: true, stockStatus: true } });
         assert.equal(after.stock, 5);
         assert.equal(after.stockStatus, "COMING_SOON");
+    });
+
+    it("rejects a banner PATCH whose expiry is before the stored start date", async () => {
+        const banner = await api("POST", "/api/v1/banners", {
+            title: "Eid Sale", image: "https://res.cloudinary.com/x/banner.webp", startAt: "2026-12-10T00:00:00Z",
+        }, adminCookie);
+        assert.equal(banner.status, 201, JSON.stringify(banner.body));
+
+        const bad = await api("PATCH", `/api/v1/banners/${banner.body.data.id}`, { expiryAt: "2026-12-01T00:00:00Z" }, adminCookie);
+        assert.equal(bad.status, 400);
+
+        const good = await api("PATCH", `/api/v1/banners/${banner.body.data.id}`, { expiryAt: "2026-12-20T00:00:00Z" }, adminCookie);
+        assert.equal(good.status, 200);
+    });
+
+    it("rejects amounts that don't fit the money columns with 400, not 500", async () => {
+        const tooExpensive = await api("POST", "/api/v1/products", {
+            name: "Gold Frame", sku: "GOLD-001", categoryId, price: 5_000_000,
+        }, adminCookie);
+        assert.equal(tooExpensive.status, 400);
+
+        const product = await api("POST", "/api/v1/products", {
+            name: "Premium Album", sku: "ALBUM-001", categoryId, price: 1_000_000, status: "PUBLISHED",
+        }, adminCookie);
+        // Admin-entered order (bypasses stock): 1,000,000 × 1000 overflows DECIMAL(10,2).
+        const huge = await api("POST", "/api/v1/orders", {
+            customerName: "Big Buyer", phone: "01900000000", address: "Dhaka", channel: "WHATSAPP",
+            items: [{ productId: product.body.data.id, quantity: 1000 }],
+        }, adminCookie);
+        assert.equal(huge.status, 400, JSON.stringify(huge.body));
+        assert.match(huge.body.message, /too large/);
+    });
+
+    it("archives a product with history instead of deleting it", async () => {
+        const withReview = await api("POST", "/api/v1/products", {
+            name: "Love Card", sku: "CARD-001", categoryId, price: 200, status: "PUBLISHED",
+        }, adminCookie);
+        const cardId = withReview.body.data.id;
+        await prisma.review.create({ data: { productId: cardId, customerName: "Nila", rating: 5, status: true } });
+
+        const archived = await api("DELETE", `/api/v1/products/${cardId}`, undefined, adminCookie);
+        assert.equal(archived.status, 200);
+        assert.equal((await prisma.product.findUnique({ where: { id: cardId } }))?.status, "ARCHIVED");
+        assert.equal(await prisma.review.count({ where: { productId: cardId } }), 1);
+
+        const fresh = await api("POST", "/api/v1/products", {
+            name: "Typo Product", sku: "TYPO-001", categoryId, price: 100,
+        }, adminCookie);
+        const deleted = await api("DELETE", `/api/v1/products/${fresh.body.data.id}`, undefined, adminCookie);
+        assert.equal(deleted.status, 200);
+        assert.equal(await prisma.product.findUnique({ where: { id: fresh.body.data.id } }), null);
+    });
+
+    it("uploads a phone-size image as multipart, verified and optimized to WebP", async () => {
+        const crypto = await import("node:crypto");
+        const realFetch = globalThis.fetch;
+        let sentToCloudinary: FormData | undefined;
+
+        // Intercept only Cloudinary; everything else (this test's own API
+        // calls) goes through untouched.
+        globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+            if (String(input).startsWith("https://api.cloudinary.com/")) {
+                sentToCloudinary = init?.body as FormData;
+                return new Response(JSON.stringify({
+                    secure_url: "https://res.cloudinary.com/test-cloud/image/upload/test-folder/photo.webp",
+                    url: "http://res.cloudinary.com/test-cloud/image/upload/test-folder/photo.webp",
+                    public_id: "test-folder/photo", resource_type: "image", bytes: 240_000, original_filename: "photo",
+                }), { status: 200, headers: { "content-type": "application/json" } });
+            }
+            return realFetch(input, init);
+        }) as typeof fetch;
+
+        const upload = async (bytes: Uint8Array, fileName: string) => {
+            const form = new FormData();
+            form.append("file", new Blob([bytes]), fileName);
+            const response = await realFetch(`${base}/api/v1/media/upload`, { method: "POST", headers: { cookie: adminCookie }, body: form });
+            return { status: response.status, body: await response.json() as any };
+        };
+
+        try {
+            const pngHeader = Uint8Array.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
+
+            // 4 MB phone photo: used to be impossible (1 MB JSON body limit).
+            const phonePhoto = new Uint8Array(4 * 1024 * 1024);
+            phonePhoto.set(pngHeader);
+            const ok = await upload(phonePhoto, "Phone Photo.PNG");
+            assert.equal(ok.status, 201, JSON.stringify(ok.body));
+            assert.equal(ok.body.data.url, "https://res.cloudinary.com/test-cloud/image/upload/test-folder/photo.webp");
+
+            // What went to Cloudinary: optimization params, and a signature
+            // that covers every signed parameter.
+            const sent = Object.fromEntries([...sentToCloudinary!.entries()].filter(([key]) => key !== "file")) as Record<string, string>;
+            assert.equal(sent.format, "webp");
+            assert.equal(sent.transformation, "c_limit,w_2000,h_2000/q_auto:good");
+            const { signature, api_key: _apiKey, ...signed } = sent;
+            const expected = crypto.createHash("sha1").update(
+                Object.keys(signed).sort().map((key) => `${key}=${signed[key]}`).join("&") + "test-secret",
+            ).digest("hex");
+            assert.equal(signature, expected);
+
+            const tooBig = new Uint8Array(6 * 1024 * 1024);
+            tooBig.set(pngHeader);
+            assert.equal((await upload(tooBig, "huge.png")).status, 413);
+
+            // A script renamed to .jpg is rejected by its content, not its name.
+            assert.equal((await upload(new TextEncoder().encode("<?php system($_GET['c']); ?>"), "photo.jpg")).status, 415);
+        } finally {
+            globalThis.fetch = realFetch;
+        }
     });
 
     it("locks an account after 5 wrong passwords, even with the right one", async () => {

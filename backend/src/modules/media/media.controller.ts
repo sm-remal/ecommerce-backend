@@ -25,7 +25,7 @@ const createMedia = asyncHandler(async (req: AuthenticatedRequest, res: Response
 });
 
 const uploadMedia = asyncHandler(async (req: AuthenticatedRequest, res: Response) => {
-    const media = await MediaService.uploadMedia(req.body, req.user?.id);
+    const media = await MediaService.uploadMedia(req.body ?? {}, req.user?.id, req.file);
 
     sendResponse(res, 201, {
         success: true,

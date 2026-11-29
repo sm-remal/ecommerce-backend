@@ -532,8 +532,10 @@ export const validateProductPayload =(payload: CreateProductPayload | UpdateProd
         throw new AppError(400, "Product category is required");
     }
 
-    if ((!isUpdate || typeof payload.price !== "undefined") && (!Number.isFinite(price) || price < 0)) {
-        throw new AppError(400, "Valid product price is required");
+    // Upper bound keeps prices (and order lines built from them) inside the
+    // DECIMAL(10,2) columns instead of failing later with a database error.
+    if ((!isUpdate || typeof payload.price !== "undefined") && (!Number.isFinite(price) || price < 0 || price > 1_000_000)) {
+        throw new AppError(400, "Valid product price (0 - 1,000,000) is required");
     }
 
     if (payload.discountType && !discountTypes.includes(payload.discountType)) {
@@ -565,8 +567,8 @@ export const validateProductPayload =(payload: CreateProductPayload | UpdateProd
         }
 
         const numeric = Number(value);
-        if (!Number.isFinite(numeric) || numeric < 0) {
-            throw new AppError(400, `${field} must be a valid non-negative number`);
+        if (!Number.isFinite(numeric) || numeric < 0 || numeric > 1_000_000) {
+            throw new AppError(400, `${field} must be a number between 0 and 1,000,000`);
         }
     }
 };
