@@ -10,7 +10,9 @@
     "test": "node --import tsx --import ./tests/setup.ts --test tests/*.test.ts",
     "typecheck": "tsc --noEmit",
     "migrate:deploy": "prisma migrate deploy",
-    "test:integration": "node --import tsx --test --test-concurrency=1 tests/integration/*.test.ts"
+    "test:integration": "node --import tsx --test --test-concurrency=1 tests/integration/*.test.ts",
+    "seed": "node dist/seed.js",
+    "seed:dev": "tsx prisma/seed.ts"
   },
   "keywords": [],
   "author": "",

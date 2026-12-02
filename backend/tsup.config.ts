@@ -1,7 +1,8 @@
 import { defineConfig } from "tsup";
 
 export default defineConfig({
-    entry: ["src/server.ts"],
+    // server.js = the app; seed.js = first admin + default settings (npm run seed)
+    entry: { server: "src/server.ts", seed: "prisma/seed.ts" },
 
     format: ["esm"],
 
